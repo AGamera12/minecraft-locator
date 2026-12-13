@@ -1,0 +1,4 @@
+fcf51f1b230362b28690bb9d1809bf0431f29cad20534e3f589bd7285547f20d  public/depth-model_quantized.onnx
+30dd851d9c00622940500f71ddd2ff8820c5cb65270816080175b958705385a8  public/ort-wasm-simd-threaded.mjs
+71aef04959c5c1b6de461b6538e2058e306610034a85aad2742d0c7fd4533fe4  public/ort-wasm-simd-threaded.wasm
+9a98d6daf3d926869ab8cc4c2ed7374a2bc23b889bb7ca3b0915d15e3c4756bb  public/sky-model_quantized.onnx

@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="stylesheet" href="/src/styles.css" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Minecraft Locator</title>
+    <script type="module" src="/src/main.ts" defer></script>
+  </head>
+
+  <body>
+    <aside class="rail" aria-label="Search navigation">
+      <button class="brand" id="home-brand" type="button">
+        <span class="brand-icon" aria-hidden="true">⌖</span>
+        Minecraft Locator
+      </button>
+      <nav class="step-nav" aria-label="App navigation">
+        <button id="saved-nav" type="button" aria-current="page">Saved searches</button>
+        <button id="wizard-nav" type="button" hidden>Current search</button>
+      </nav>
+      <span class="rail-footer">Java Edition</span>
+    </aside>
+    <main class="container">
+      <section id="home-view" class="view">
+        <header class="workspace-header page-header">
+          <div>
+            <h1 tabindex="-1">Saved searches</h1>
+            <p>Reopen a search you saved, or start a new one.</p>
+          </div>
+          <button class="primary" id="new-search" type="button">New search</button>
+        </header>
+        <div class="panel library-panel">
+          <p id="library-status" role="status">Loading saved searches…</p>
+          <ul id="saved-searches" class="saved-list" aria-label="Saved searches"></ul>
+          <div id="library-empty" class="library-empty" hidden>
+            <strong>No saved searches yet</strong>
+            <p>Run a search and save it from the Results step to see it here.</p>
+            <button type="button" class="primary" id="empty-new-search">New search</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="wizard-view" class="view" hidden>
+        <header class="workspace-header">
+          <h1>Find a location</h1>
+          <p>Search a vanilla Java Overworld for matching biomes.</p>
+        </header>
+        <nav class="wizard-progress" aria-label="Search progress">
+          <ol id="wizard-progress">
+            <li><button type="button"><span class="step-dot" aria-hidden="true">1</span><span>Mode</span></button></li>
+            <li><button type="button" disabled><span class="step-dot" aria-hidden="true">2</span><span id="wizard-second-label">World</span></button></li>
+            <li><button type="button" disabled><span class="step-dot" aria-hidden="true">3</span><span>Screenshots</span></button></li>
+            <li><button type="button" disabled><span class="step-dot" aria-hidden="true">4</span><span>Clues</span></button></li>
+            <li><button type="button" disabled><span class="step-dot" aria-hidden="true">5</span><span>Results</span></button></li>
+          </ol>
+        </nav>
+        <div class="wizard-actions">
+          <button id="wizard-back" type="button">← Back</button>
+        </div>
+        <section id="search-mode" class="panel" aria-labelledby="mode-heading">
+          <h2 id="mode-heading" tabindex="-1">Search mode</h2>
+          <form class="search-modes" id="mode-form">
+            <label>
+              <input type="radio" name="search-modes" value="camera" />
+              <span>Find camera coordinates</span><small>Guided screenshot search</small>
+            </label>
+
+            <label>
+              <input type="radio" name="search-modes" value="photos" />
+              <span>Find an area from screenshots</span><small>Match clues from multiple views to a seed</small>
+            </label>
+
+            <label>
+              <input type="radio" name="search-modes" value="area" required />
+              <span>Find general area</span><small>Java 1.21.1 / 1.21.3</small>
+            </label>
+
+            <button class="primary" type="submit">Continue</button>
+          </form>
+        </section>
+
+        <section id="camera-step" class="panel camera-step" hidden>
+          <div class="page-header">
+            <div>
+              <h2 tabindex="-1">Find camera coordinates</h2>
+              <p class="step-note">Use an uncropped Java screenshot looking down at a flat patch of full blocks from above.</p>
+            </div>
+            <button type="button" id="camera-example">Try sample</button>
+          </div>
+          <button type="button" id="camera-return" hidden>Return to screenshot search</button>
+          <form id="camera-form" class="camera-form">
+            <fieldset>
+              <legend>1. Mark a flat block rectangle</legend>
+              <p class="step-note">Click near the four outer corners in order: upper left → upper right → lower right → lower left. Drag the handles to adjust them. Count blocks along the top and left edges.</p>
+              <div class="camera-fields">
+                <label>Screenshot <input id="camera-image" type="file" accept="image/png,image/jpeg" /></label>
+                <label>Blocks across <input name="cols" type="number" value="6" min="2" max="12" required /></label>
+                <label>Blocks down <input name="rows" type="number" value="4" min="2" max="12" required /></label>
+                <label>Vertical FOV <input name="fov" type="number" value="70" min="30" max="110" step="any" required /></label>
+              </div>
+              <div id="camera-image-tools" hidden>
+                <div class="camera-image-actions">
+                  <p id="camera-corner-status" role="status"></p>
+                  <label><input id="camera-auto-snap" type="checkbox" checked /> Snap corners</label>
+                  <button type="button" id="camera-detect">Suggest a patch</button>
+                  <button type="button" id="camera-snap">Refine corners</button>
+                  <button type="button" id="camera-undo">Undo corner</button>
+                </div>
+                <canvas id="camera-preview" aria-label="Screenshot for marking the four outer corners"></canvas>
+              </div>
+              <p class="step-note">Use the FOV from the capture. Sprinting, zoom, shaders, and cropping can affect the estimate.</p>
+            </fieldset>
+
+            <fieldset id="camera-markings" hidden>
+              <legend>2. Mark texture rotations</legend>
+              <p class="step-note">Choose the block on the patch. Review the suggested readings, use the menus to fix any errors, and leave uncertain or different blocks blank.</p>
+              <div class="camera-image-actions">
+                <label>Block type
+                  <select id="camera-template">
+                    <option value="grass">Grass (no snow)</option>
+                    <option value="dirt">Dirt</option>
+                    <option value="sand">Sand</option>
+                    <option value="bedrock">Bedrock</option>
+                    <option value="deepslate">Deepslate (upright top)</option>
+                    <option value="custom">Other four-rotation block</option>
+                  </select>
+                </label>
+                <label>Load a PNG instead <input id="camera-reference" type="file" accept="image/png" /></label>
+              </div>
+              <p id="camera-template-note" class="step-note" role="status"></p>
+              <div id="camera-reference-preview" aria-label="Reference texture rotations" hidden></div>
+              <div id="camera-suggestion-controls" class="camera-image-actions" hidden>
+                <button type="button" id="camera-suggest">Suggest rotations</button>
+                <button type="button" id="camera-inner" aria-pressed="false">Use inner blocks</button>
+                <p id="camera-suggestion-note" class="step-note" role="status"></p>
+              </div>
+              <p id="camera-reading-count" role="status"></p>
+              <div class="camera-grid-scroll"><div id="camera-grid" aria-label="Straightened texture grid"></div></div>
+            </fieldset>
+
+            <fieldset>
+              <legend>3. Choose where to search</legend>
+              <label>Search scope
+                <select name="camera-scope">
+                  <option value="local">Local range</option>
+                  <option value="quadrants">World quadrants</option>
+                </select>
+              </label>
+              <div id="camera-quadrant-options" hidden>
+                <p class="step-note">Choose one or more quadrants to search from the axes to the world border. Zero belongs to the positive half of each axis.</p>
+                <div class="camera-quadrants">
+                  <label><input type="checkbox" name="quadrant" value="1" /> Northwest · −X / −Z</label>
+                  <label><input type="checkbox" name="quadrant" value="2" /> Northeast · +X / −Z</label>
+                  <label><input type="checkbox" name="quadrant" value="4" /> Southwest · −X / +Z</label>
+                  <label><input type="checkbox" name="quadrant" value="8" /> Southeast · +X / +Z</label>
+                </div>
+                <button type="button" id="camera-select-all">Select all</button>
+                <p class="step-note">The scan starts near the origin and shows possible matches as it expands. A full quadrant can take a very long time. A known floor Y or upper-edge direction speeds it up.</p>
+              </div>
+              <p class="step-note">Floor Y is the block itself, one below its top surface. Both search scopes work without a seed.</p>
+              <div class="camera-fields">
+                <label>Java version
+                  <select name="rule">
+                    <option value="java1212_plus">1.21.2 or newer · vanilla</option>
+                    <option value="java1211">1.13 to 1.21.1 · vanilla</option>
+                  </select>
+                </label>
+                <label class="camera-local-field">Center X <input name="x" type="number" value="0" required /></label>
+                <label class="camera-local-field">Center Z <input name="z" type="number" value="0" required /></label>
+                <label class="camera-local-field">X/Z radius <input name="radius" type="number" value="64" min="1" max="512" required /></label>
+                <label>Minimum floor Y <input name="min-y" type="number" value="60" min="-64" max="319" required /></label>
+                <label>Maximum floor Y <input name="max-y" type="number" value="80" min="-64" max="319" required /></label>
+                <label>Upper edge runs toward
+                  <select name="orientation">
+                    <option value="">Unknown · try all four</option>
+                    <option value="0">East (+X)</option><option value="1">South (+Z)</option>
+                    <option value="2">West (−X)</option><option value="3">North (−Z)</option>
+                  </select>
+                </label>
+                <label>Rotation errors allowed
+                  <select name="mismatches"><option value="0">None</option><option value="1">One</option></select>
+                </label>
+              </div>
+            </fieldset>
+            <button type="submit" class="primary" id="camera-find">Find camera candidates</button>
+            <button type="button" id="camera-cancel" hidden>Stop search</button>
+          </form>
+          <p id="camera-status" role="status"></p>
+          <section id="camera-results" class="panel" hidden>
+            <h2>Camera candidates</h2>
+            <p class="step-note">Coordinates describe the camera (eye position). Texture agreement and perspective fit are separate measurements. Camera candidates are available in this session.</p>
+            <ol id="camera-candidates"></ol>
+          </section>
+        </section>
+
+        <section id="world-details" class="panel" hidden>
+          <h2 tabindex="-1">World details</h2>
+          <form id="world-form">
+            <div class="world-field">
+              <label for="versions">Minecraft Java version</label>
+              <select name="versions" id="versions">
+                <option value="1.21.1">1.21.1</option>
+                <option value="1.21.3">1.21.3</option>
+              </select>
+            </div>
+            <div class="world-field">
+              <label for="world-seed">World seed</label>
+              <input type="text" id="world-seed" name="world-seed" placeholder="Enter your world seed" required />
+            </div>
+            <button class="primary" type="submit">Continue to search clues</button>
+          </form>
+        
+        </section>
+
+        <section id="screenshot-step" class="panel" hidden>
+          <h2 tabindex="-1">Screenshots</h2>
+          <p id="screenshot-instructions" class="step-note">Optional references. Saved searches keep the filenames.</p>
+          <button id="choose-files" type="button">Choose files</button>
+          <input id="screenshots" type="file" accept="image/png,image/jpeg" multiple hidden>
+          <ul id="screenshot-list"></ul>
+          <p id="screenshot-status" role="status"></p>
+          <button id="screenshots-continue" class="primary" type="button">Continue</button>
+        </section>
+
+        <div class="search-workspace">
+          <section id="area-step" class="panel" hidden>
+            <h2 tabindex="-1">Biome clues</h2>
+            <p id="area-instructions" class="step-note">Choose a biome and limit the search to a square in the vanilla Overworld.</p>
+            <form id="area-form" class="area-form">
+              <label class="manual-biome">Biome to find
+                <select id="primary-biome" name="primary" required></select>
+              </label>
+              <label class="manual-biome">Nearby biome (optional)
+                <select id="nearby-biome" name="nearby"><option value="">Any</option></select>
+              </label>
+              <label class="manual-biome">Maximum distance from the primary biome
+                <select name="nearby-distance">
+                  <option value="64">64 blocks</option>
+                  <option value="128">128 blocks</option>
+                  <option value="256" selected>256 blocks</option>
+                  <option value="512">512 blocks</option>
+                  <option value="1024">1,024 blocks</option>
+                </select>
+              </label>
+              <label id="photo-depth-options" hidden>Visual search
+                <select name="photo-depth">
+                  <option value="quick">Quick · skyline and coast</option>
+                  <option value="deep" selected>Deep · estimated heights</option>
+                  <option value="vanilla">Java noise · 1.21.3</option>
+                </select>
+              </label>
+              <fieldset id="photo-geometry" hidden>
+                <legend>Biome filters and camera settings</legend>
+                <label>Frame analysis
+                  <select name="analysis"><option value="ai">Local AI + pixel analysis (experimental)</option><option value="classic">Pixel analysis only</option></select>
+                </label>
+                <label>Vertical FOV in degrees
+                  <input name="area-fov" type="number" min="30" max="110" step="any" value="95" required>
+                </label>
+                <label>Distance between two viewpoints in blocks (optional)
+                  <input name="separation" type="number" min="0" max="512" step="any" placeholder="Unknown">
+                </label>
+                <small>Use uncropped frames. Leave distance blank unless measured. World scans with Deep or Java noise keep 60 finalists across all tiles. Pause to verify them within ±64 blocks using 192-block sightlines. Local searches check up to 24 areas per quadrant with Deep or 8 total with Java noise. Java noise takes longer and needs the default 1.21.3 client and JDK 21. It omits trees and structures.</small>
+              </fieldset>
+              <label id="photo-coast-options" hidden>Landscape clue
+                <select name="photo-coast">
+                  <option value="">Unknown coast layout</option>
+                  <option value="mostly_land">Mostly land with nearby ocean</option>
+                  <option value="water_surrounds">Ocean on several sides</option>
+                </select>
+              </label>
+              <fieldset class="area-quadrants">
+                <legend>World quadrants</legend>
+                <div class="camera-quadrants">
+                  <label><input type="checkbox" name="area-quadrant" value="8" checked> +X / +Z</label>
+                  <label><input type="checkbox" name="area-quadrant" value="2" checked> +X / −Z</label>
+                  <label><input type="checkbox" name="area-quadrant" value="1" checked> −X / −Z</label>
+                  <label><input type="checkbox" name="area-quadrant" value="4" checked> −X / +Z</label>
+                </div>
+                <small>Zero counts as positive. Pins and camera estimates stay in the checked quadrants.</small>
+              </fieldset>
+              <label>Search range
+                <select name="radius">
+                  <option value="256">256 blocks</option>
+                  <option value="512">512 blocks</option>
+                  <option value="1024">1,024 blocks</option>
+                  <option value="2048" selected>2,048 blocks</option>
+                  <option value="4096">4,096 blocks</option>
+                  <option value="8192">8,192 blocks</option>
+                  <option value="29999984">Origin → world border</option>
+                </select>
+              </label>
+              <label>Center X
+                <input name="center-x" type="number" value="0" min="-29999999" max="29999999" required>
+              </label>
+              <label>Center Z
+                <input name="center-z" type="number" value="0" min="-29999999" max="29999999" required>
+              </label>
+              <p class="step-note" id="border-note" hidden>Starts at 0, 0 and works outward to ±29,999,984. This samples terrain and can take years to finish. Pause to inspect matches. The latest scan saves measurements and pins locally after each tile. Use the same settings and frames to resume.</p>
+              <button class="primary" type="submit">Find areas</button>
+            </form>
+            <button type="button" id="forget-border" hidden>Clear saved scan progress</button>
+            <button type="button" id="pause-border" hidden>Pause and view matches</button>
+            <button type="button" id="cancel-area" hidden>Cancel area search</button>
+            <p id="area-status" role="status"></p>
+          </section>
+          <section id="area-results" class="panel" aria-labelledby="results-heading" hidden>
+            <h2 id="results-heading" tabindex="-1">Search results</h2>
+            <p id="result-summary"></p>
+            <details id="photo-diagnostics" hidden></details>
+            <figure id="terrain-preview" hidden>
+              <figcaption>Skyline comparison · screenshot in mint, generated terrain in amber</figcaption>
+              <canvas width="640" height="120" role="img" aria-label="Screenshot and estimated terrain skyline comparison"></canvas>
+              <div id="terrain-preview-views"></div>
+            </figure>
+            <div class="result-layout">
+              <figure class="result-map">
+                <div class="map-toolbar">
+                  <label><input id="map-highlight" type="checkbox" checked /> Highlight search biomes</label>
+                  <button id="search-map-center" type="button">Search this area</button>
+                </div>
+                <div class="map-viewport">
+                  <canvas id="area-map" tabindex="0" aria-label="Biome map. Use the arrow keys to pan and plus or minus to zoom."
+                    aria-describedby="map-legend"></canvas>
+                  <div class="map-controls" aria-label="Map controls">
+                    <button id="map-zoom-in" type="button" aria-label="Zoom in">+</button>
+                    <button id="map-zoom-out" type="button" aria-label="Zoom out">−</button>
+                    <button id="map-fit" type="button" aria-label="Fit searched area">Fit</button>
+                    <button id="map-world" type="button" aria-label="Zoom out to world overview">World</button>
+                  </div>
+                </div>
+                <div class="map-readout">
+                  <output id="map-coordinates">Scroll to zoom · Drag to pan</output>
+                  <output id="map-scale"></output>
+                </div>
+                <form id="map-go-to" class="map-go-to" aria-label="Go to map coordinates">
+                  <label>X <input name="x" type="number" min="-29999999" max="29999999" required /></label>
+                  <label>Z <input name="z" type="number" min="-29999999" max="29999999" required /></label>
+                  <button type="submit">Go to</button>
+                </form>
+                <figcaption id="map-legend" class="step-note"></figcaption>
+                <p id="map-tile-status" class="step-note" role="status"></p>
+              </figure>
+              <ol id="area-candidates"></ol>
+            </div>
+            <form id="save-form" class="save-form">
+              <label for="search-name">Search name</label>
+              <input id="search-name" name="search-name" type="text" maxlength="100" required />
+              <div class="finish-actions">
+                <button id="finish-unsaved" type="button">Finish without saving</button>
+                <button type="submit" class="primary">Save search</button>
+              </div>
+            </form>
+            <p id="save-status" role="status"></p>
+          </section>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

@@ -1,0 +1,296 @@
+import { BORDER } from "./border-search";
+import { usableProfile } from "./photo-relief";
+import { invoke } from "@tauri-apps/api/core";
+import { setupBiomeMap } from "./biome-map";
+import type { MapPoint } from "./biome-map";
+
+export const biomes = [
+  [185, "Cherry grove"], [181, "Frozen peaks"], [180, "Jagged peaks"],
+  [182, "Stony peaks"], [179, "Snowy slopes"], [177, "Meadow"],
+  [7, "River"], [11, "Frozen river"], [1, "Plains"], [4, "Forest"],
+  [5, "Taiga"], [29, "Dark forest"], [12, "Snowy plains"],
+  [6, "Swamp"], [184, "Mangrove swamp"], [21, "Jungle"],
+  [129, "Sunflower plains"], [140, "Ice spikes"], [168, "Bamboo jungle"], [23, "Sparse jungle"],
+  [36, "Savanna plateau"], [163, "Windswept savanna"], [165, "Eroded badlands"], [38, "Wooded badlands"],
+  [178, "Grove"], [30, "Snowy taiga"], [27, "Birch forest"], [132, "Flower forest"],
+  [32, "Old growth pine taiga"], [160, "Old growth spruce taiga"], [155, "Old growth birch forest"],
+  [3, "Windswept hills"], [34, "Windswept forest"], [131, "Windswept gravelly hills"],
+  [16, "Beach"], [25, "Stony shore"], [26, "Snowy beach"], [14, "Mushroom fields"],
+  [10, "Frozen ocean"], [24, "Deep ocean"], [44, "Warm ocean"], [45, "Lukewarm ocean"],
+  [46, "Cold ocean"], [48, "Deep lukewarm ocean"], [49, "Deep cold ocean"], [50, "Deep frozen ocean"],
+  [2, "Desert"], [37, "Badlands"], [35, "Savanna"], [0, "Ocean"],
+] as const;
+
+type PoolEntry = {x:number; z:number; quality:number};
+interface Candidate {
+  signals?: {biome:number; water:number|null; skyline:number; joint:number; source:string; anchor:MapPoint};
+  position: MapPoint;
+  distanceFromCenter: number;
+  nearbyPosition: MapPoint | null;
+  nearbyDistance: number | null;
+  rankScore?: number;
+  terrainFit?: string;
+  poses?: {x:number; z:number; yaw:number; pitch:number; eye:number; error:number}[];
+  skylinePreviews?: (number | null)[][];
+}
+
+export interface SearchResult {
+  globalPool?:PoolEntry[];
+  seed: string;
+  origin: MapPoint;
+  size: number;
+  step: number;
+  cells: number[];
+  candidates: Candidate[];
+  surface?: boolean;
+  primarySamples?: number;
+  nearbySamples?: number;
+  deepChecked?: number;
+  biomeTested?: number;
+  biomePassed?: number;
+  tilesDone?: number;
+  tilesTotal?: number;
+}
+
+export interface SearchRequest {
+  globalPool?:PoolEntry[];
+  verifyPool?:boolean;
+  waterMasks?:number[][];
+  seed: string;
+  version: string;
+  centerX: number;
+  centerZ: number;
+  radius: number;
+  primary: number;
+  nearby: number | null;
+  nearbyDistance: number;
+  quadrants?: number;
+  vanilla?: boolean;
+  fov?: number;
+  separation?: number;
+  aspects?: number[];
+  photoBiomes?: number[];
+  photoRelief?: number[];
+  deepSearch?: boolean;
+  features?: number[][];
+  surfaces?: number[][];
+  clues?: [number,number][];
+  biomeRadius?: number;
+  photoProfiles?: (number | null)[][];
+  photoCoast?: "mostly_land" | "water_surrounds";
+}
+
+export const searchBiomes = (request: SearchRequest) =>
+  invoke<SearchResult>("search_biomes", { request });
+
+function biomeName(id: number | null) {
+  if (id===-1) return "Automatic landscape";
+  return biomes.find(([key]) => key === id)?.[1] ?? "Any biome";
+}
+
+export function searchTitle(request: SearchRequest) {
+  const name = biomeName(request.primary);
+  return request.nearby === null ? name : `${name} near ${biomeName(request.nearby)}`;
+}
+
+export function setupAreaSearch(form: HTMLFormElement, world: HTMLFormElement) {
+  const primary = document.querySelector<HTMLSelectElement>("#primary-biome")!;
+  const nearby = document.querySelector<HTMLSelectElement>("#nearby-biome")!;
+  const list = document.getElementById("area-candidates")!;
+  const legend = document.getElementById("map-legend")!;
+  const canvas = document.querySelector<HTMLCanvasElement>("#area-map")!;
+  const summary = document.getElementById("result-summary")!;
+  const map = setupBiomeMap(canvas);
+  const preview = document.querySelector<HTMLElement>("#terrain-preview")!;
+  const plot = preview.querySelector("canvas")!;
+  const viewButtons = document.getElementById("terrain-preview-views")!;
+
+  for (const [id, label] of biomes) {
+    const option = new Option(label, String(id), id === 7);
+    primary.add(option);
+    nearby.add(new Option(label, String(id)));
+  }
+  primary.value = "7";
+
+  const radius = form.elements.namedItem("radius") as HTMLSelectElement;
+  function syncRange() {
+    const worldScan = Number(radius.value) === BORDER;
+    for (const name of ["center-x","center-z"]) {
+      const field = form.elements.namedItem(name) as HTMLInputElement;
+      field.disabled = worldScan;
+      field.closest("label")!.hidden = worldScan;
+    }
+    document.getElementById("border-note")!.hidden = !worldScan;
+    document.getElementById("forget-border")!.hidden = !worldScan;
+    form.querySelector("button")!.textContent = worldScan ? "Start or resume scan" : "Find areas";
+  }
+  radius.addEventListener("change", syncRange);
+  function readRequest(): SearchRequest {
+    const fields = new FormData(form);
+    const worldFields = new FormData(world);
+    return {
+      quadrants: fields.getAll("area-quadrant").map(Number).reduce((a,b) => a | b, 0),
+      seed: String(worldFields.get("world-seed")),
+      version: String(worldFields.get("versions")),
+      centerX: Number(fields.get("center-x")),
+      centerZ: Number(fields.get("center-z")),
+      radius: Number(fields.get("radius")),
+      primary: Number(primary.value),
+      nearby: nearby.value === "" ? null : Number(nearby.value),
+      nearbyDistance: Number(fields.get("nearby-distance")),
+    };
+  }
+
+  function restoreRequest(request: SearchRequest) {
+    const set = (owner: HTMLFormElement, name: string, value: string | number) => {
+      const field = owner.elements.namedItem(name) as HTMLInputElement | HTMLSelectElement;
+      field.value = String(value);
+    };
+    set(world, "world-seed", request.seed);
+    set(world, "versions", request.version);
+    set(form, "primary", request.primary===-1 ? 7 : request.primary);
+    set(form, "nearby", request.nearby ?? "");
+    set(form, "nearby-distance", request.nearbyDistance);
+    set(form, "biome-radius", request.biomeRadius ?? (request.clues?.length ? 0 : 192));
+    set(form, "photo-coast", request.photoCoast ?? "");
+    set(form, "photo-depth", request.vanilla ? "vanilla" : request.deepSearch ? "deep" : "quick");
+    set(form, "area-fov", request.fov ?? 95);
+    set(form, "separation", request.separation ?? "");
+    form.querySelectorAll<HTMLInputElement>('[name="area-quadrant"]').forEach(box => {
+      box.checked = Boolean((request.quadrants ?? 15) & Number(box.value));
+    });
+    set(form, "center-x", request.centerX);
+    set(form, "center-z", request.centerZ);
+    set(form, "radius", request.radius);
+    syncRange();
+  }
+
+  function render(request: SearchRequest, result: SearchResult, labels: string[] = [], checkBlocks?: (index: number, x: number, z: number) => void) {
+    const nearbyLabel = biomeName(request.nearby);
+    const description = `Java ${request.version} · seed ${result.seed}`;
+    const primaryLabel = biomeName(request.primary);
+    if (result.tilesTotal) {
+      summary.textContent = `${result.tilesDone === result.tilesTotal ? "Finished" : "Partial world scan"} · ${result.tilesDone?.toLocaleString()} of ${result.tilesTotal.toLocaleString()} tiles sampled · ${result.candidates.length} matches · ${description}`;
+    } else if (!result.surface) {
+      summary.textContent = `${result.candidates.length} saved candidate locations · ${description}. These pins came from the older height-based search. Search again to update them using surface biomes.`;
+    } else if (result.candidates.length) {
+      summary.textContent = `${result.candidates.length} candidate locations · ${description}${result.deepChecked ? ` · ${result.deepChecked} areas checked in detail` : ""}`;
+    } else if (request.biomeRadius && !result.biomePassed) {
+      summary.textContent = "No sampled locations met all biome rules. Check exclusions, increase the distance for required biomes or choose Ranking only.";
+    } else {
+      const reason = !result.primarySamples ? `No ${primaryLabel} samples in the search area.`
+        : !result.nearbySamples ? `No ${nearbyLabel} samples near the search area.`
+        : `Both biomes were sampled, but no pair was within ${request.nearbyDistance} blocks.`;
+      summary.textContent = `${reason} Try a wider search, increase the allowed distance, or pan to another area.`;
+    }
+    if (request.biomeRadius && result.biomeTested != null) {
+      summary.textContent += ` · ${(result.biomePassed ?? 0).toLocaleString()} of ${result.biomeTested.toLocaleString()} sampled locations passed the ${request.biomeRadius}-block biome filter`;
+    }
+    if (result.candidates.some(c=>c.poses?.length)) summary.textContent += " · Fit scores are relative, not probabilities.";
+    if (result.deepChecked) summary.textContent += " · Pins mark areas. Camera estimates below are approximate.";
+    legend.textContent = `Blue highlight: ${primaryLabel}${request.nearby === null ? "" : ` · Purple highlight: ${nearbyLabel}`} · Dashed outline: searched area`;
+    if(request.primary===-1) legend.textContent="Automatic landscape search · dashed square marks the search limits";
+    if (result.tilesTotal) legend.textContent = "World scan · select a match to explore its surroundings.";
+    list.replaceChildren();
+    const rows: HTMLButtonElement[] = [];
+
+    function showComparison(candidate: Candidate | undefined) {
+      const pairs = candidate?.skylinePreviews ?? [];
+      const observed = (request.photoProfiles ?? []).filter(usableProfile);
+      preview.hidden = pairs.length === 0;
+      viewButtons.replaceChildren();
+      function draw(index: number) {
+        const ctx = plot.getContext("2d")!;
+        ctx.clearRect(0, 0, plot.width, plot.height);
+        ctx.fillStyle = "#162131";
+        ctx.fillRect(0, 0, plot.width, plot.height);
+        const series = [observed[index] ?? [], pairs[index]];
+        const values = series.flat().filter((value): value is number => value !== null);
+        const low = Math.min(...values);
+        const scale = Math.max(0.15, Math.max(...values) - low);
+        for (const [layer, line] of series.entries()) {
+          ctx.strokeStyle = layer === 0 ? "#83e1c0" : "#ffd088";
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          let started = false;
+          for (const [column, value] of line.entries()) {
+            if (value === null) { started = false; continue; }
+            const x = 12 + column * (plot.width - 24) / Math.max(1, line.length - 1);
+            const y = plot.height - 12 - (value - low) / scale * (plot.height - 24);
+            if (started) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+            started = true;
+          }
+          ctx.stroke();
+        }
+      }
+      for (let i = 0; i < pairs.length; i++) {
+        const button = document.createElement("button");
+        button.type = "button";
+        const pose = candidate?.poses?.[i];
+        button.textContent = (labels[i] ?? `Profile ${i + 1}`) + (pose
+          ? ` · estimated X ${pose.x}, Z ${pose.z} · yaw ${pose.yaw}° · pitch ${pose.pitch}° · ${(pose.error * 180 / Math.PI).toFixed(2)}° error` : "");
+        button.addEventListener("click", () => draw(i));
+        viewButtons.append(button);
+        if (pose && checkBlocks) {
+          const check = document.createElement("button");
+          check.type = "button";
+          check.textContent = "Verify with block rotations";
+          check.onclick = () => checkBlocks(i, pose.x, pose.z);
+          viewButtons.append(check);
+        }
+      }
+      if (pairs.length) draw(0);
+    }
+    showComparison(undefined);
+
+    function selectCandidate(index: number, centerOnMarker = false) {
+      rows.forEach((row, i) => row.setAttribute("aria-pressed", String(i === index)));
+      map.selectMarker(index, centerOnMarker);
+      showComparison(result.candidates[index]);
+    }
+
+    result.candidates.forEach((candidate, index) => {
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.setAttribute("aria-pressed", "false");
+      const { x, z } = candidate.position;
+      const second = candidate.nearbyPosition;
+      const position = document.createElement("strong");
+      position.textContent = `${index + 1}. X ${x}, Z ${z}`;
+      const details = document.createElement("small");
+      details.textContent = second
+        ? `${nearbyLabel} at X ${second.x}, Z ${second.z} · ${candidate.nearbyDistance} blocks away`
+        : `${candidate.distanceFromCenter} blocks from the search center`;
+      if (candidate.signals) {
+        const s=candidate.signals;
+        const show=(v:number|null)=>v==null?"unknown":(100*v).toFixed(1);
+        details.textContent += ` · Biomes ${show(s.biome)} · Water ${show(s.water)} · Skyline ${show(s.skyline)} · Joint ${show(s.joint)}`;
+        details.title="Scores out of 100. Joint measures camera spacing and agreement of projected peaks. Water uses the sampled Y = 62 contour.";
+      } else if (candidate.rankScore != null && candidate.poses?.length) {
+        const degrees = candidate.rankScore * 180 / Math.PI;
+        const fit = 100 / (1 + (degrees / 3) ** 2);
+        details.textContent += ` · Fit ${fit.toFixed(1)}/100`;
+        details.title = "Relative fit score. A 3° combined error scores 50. This is not a probability.";
+      }
+      if (candidate.terrainFit) details.textContent += ` · ${candidate.terrainFit}`;
+      button.append(position, details);
+      button.addEventListener("click", () => selectCandidate(index, true));
+      rows.push(button);
+      item.append(button);
+      list.append(item);
+    });
+
+    map.show(result.seed, request.version, {
+      worldScan: !!result.tilesTotal,
+      origin: result.origin,
+      size: result.size,
+      step: result.step,
+      biomes: result.cells.map((cell) => result.surface && cell === 1 ? request.primary : result.surface && cell === 2 ? request.nearby ?? 255 : 255),
+    }, result.candidates, request.primary, request.nearby, selectCandidate);
+    if (rows.length) selectCandidate(0);
+
+  }
+
+  return { syncRange, readRequest, restoreRequest, render, invalidateMap: map.reset, currentMapCenter: map.currentCenter };
+}
