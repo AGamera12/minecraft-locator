@@ -1,0 +1,10 @@
+seed=6278007060276794354
+edition=java
+version=1.21.3
+quadrant=++
+approx_target_x=3400
+approx_target_z=3300
+tolerance_blocks=150
+required_biomes=swamp,taiga,forest
+excluded_biomes=desert
+biome_radius=200
