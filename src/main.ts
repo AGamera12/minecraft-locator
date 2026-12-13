@@ -1,4 +1,4 @@
-import { BORDER, scanBorder, forgetBorder } from "./border-search";
+import { scanBorder, forgetBorder } from "./border-search";
 import { invoke } from "@tauri-apps/api/core";
 import { biomes, searchBiomes, searchTitle, setupAreaSearch } from "./area-search";
 import type { SearchRequest, SearchResult } from "./area-search";
@@ -98,21 +98,16 @@ window.addEventListener("DOMContentLoaded", () => {
   const mix = document.createElement("section");
   mix.className = "biome-mix";
   mix.innerHTML = `
-    <label>Biome filter distance
-      <select name="biome-radius">
-        <option value="128">128 blocks</option>
-        <option value="192" selected>192 blocks</option>
-        <option value="256">256 blocks</option>
-        <option value="384">384 blocks</option>
-        <option value="512">512 blocks</option>
-        <option value="0">Ranking only · no exclusions</option>
-      </select>
+    <label>Biome filter distance in blocks
+      <input name="biome-radius" type="number" min="128" max="512" step="1" value="192">
     </label>
+    <label><input name="biome-ranking-only" type="checkbox"> Ranking only · do not exclude candidates</label>
     <small>Each pin must have all required biomes and no excluded biomes within this distance. Visible biome labels count as required. AI guesses only affect ranking. Biome names are exact. Sampling can miss small patches, so use Probably for uncertain labels.</small>
     <details><summary>Choose required and excluded biomes</summary><div class="biome-rules"></div></details>
     <small role="status"></small>`;
   element("photo-geometry").prepend(mix);
-  const distance = mix.querySelector("select")!;
+  const distance = mix.querySelector<HTMLInputElement>('[name="biome-radius"]')!;
+  const rankingOnly = mix.querySelector<HTMLInputElement>('[name="biome-ranking-only"]')!;
   const rules = mix.querySelector(".biome-rules")!;
   const confidence = [...biomes].sort((a,b)=>a[1].localeCompare(b[1])).map(([id,name])=>{
     const label=document.createElement("label");
@@ -126,7 +121,7 @@ window.addEventListener("DOMContentLoaded", () => {
   function updateMix() {
     const visible = new Set(photoClues());
     const include:string[]=[], exclude:string[]=[];
-    const strict = distance.value !== "0";
+    const strict = !rankingOnly.checked;
     for (const {id,name,select} of confidence) {
       select.options[0].text = visible.has(id) ? "Use screenshot label" : "Unknown";
       select.options[1].text = strict ? "Required nearby" : "Definitely nearby";
@@ -435,7 +430,7 @@ window.addEventListener("DOMContentLoaded", () => {
   element("search-map-center").addEventListener("click", () => {
     const center = area.currentMapCenter();
     const range = areaForm.elements.namedItem("radius") as HTMLSelectElement;
-    if (Number(range.value) === BORDER) {
+    if (Number(range.value) >= 12_000_000) {
       range.value = "2048";
       area.syncRange();
     }
@@ -470,7 +465,7 @@ window.addEventListener("DOMContentLoaded", () => {
       const weights=new Map(photoClues().map(id=>[id,3]));
       for(const {id,select} of confidence) if(Number(select.value)) weights.set(id,Number(select.value));
       request.clues=[...weights];
-      if (Number(distance.value) && request.clues.some(([,w])=>w===3 || Math.abs(w)===5))
+      if (!rankingOnly.checked && Number(distance.value) && request.clues.some(([,w])=>w===3 || Math.abs(w)===5))
         request.biomeRadius=Number(distance.value);
       const options = new FormData(areaForm);
       request.fov = Number(options.get("area-fov"));
@@ -480,7 +475,7 @@ window.addEventListener("DOMContentLoaded", () => {
       const coast = new FormData(areaForm).get("photo-coast");
       if (coast === "mostly_land" || coast === "water_surrounds") request.photoCoast = coast;
     }
-    const border = request.radius === BORDER;
+    const border = request.radius >= 12_000_000;
     if (!border && snapshot?.result.surface && JSON.stringify(snapshot.request) === JSON.stringify(request)) {
       showStep(resultsStep);
       return;

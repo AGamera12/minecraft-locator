@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { tileAt, tileCount, BORDER, scanBorder, mergePins } from "../src/border-search.ts";
+import { tileAt, tileCount, tileOrder, BORDER, DEFAULT_MAX_COORD, scanBorder, mergePins } from "../src/border-search.ts";
 
 test("rings interleave selected quadrants, reach edges and include distant coordinates", () => {
   for (let mask=1; mask<=15; mask++) {
@@ -23,6 +23,20 @@ test("rings interleave selected quadrants, reach edges and include distant coord
   assert.throws(()=>tileAt(8,tileCount(8)));
 });
 
+test("world scan defaults to 12M, permits 30M, and prioritizes SMP corridors",()=>{
+  assert.equal(tileCount(8,DEFAULT_MAX_COORD),537289);
+  assert.equal(tileCount(8,30_000_000),Math.ceil(30_000_000/16384)**2);
+  const order=tileOrder(8,DEFAULT_MAX_COORD,"unstable_smp");
+  assert.equal(order.length,537289);
+  for(const index of order.slice(0,100)){
+    const tile=tileAt(8,index,DEFAULT_MAX_COORD);
+    const x=Math.abs(tile.centerX),z=Math.abs(tile.centerZ);
+    assert.ok(x<=32768||z<=32768||Math.abs(x-z)<=32768);
+  }
+  assert.deepEqual([...tileOrder(8,DEFAULT_MAX_COORD,"normal_world").slice(0,12)],
+    [0,1,2,3,4,5,6,7,8,9,10,11]);
+});
+
 test("checkpoint resumes after completed tile, retries interrupted tile, isolates requests",async()=>{
   const data = new Map();
   globalThis.localStorage={getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)};
@@ -40,6 +54,16 @@ test("checkpoint resumes after completed tile, retries interrupted tile, isolate
   await assert.rejects(run({...req,seed:"other"}));
   assert.equal((await run(req)).deepChecked,6);
   assert.deepEqual(calls,[8,2,2]);
+});
+
+test("incompatible scan checkpoint versions are rejected explicitly",async()=>{
+  const data=new Map([["area-border-v1",JSON.stringify({version:1,signature:"old",result:{}})]]);
+  globalThis.localStorage={getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)};
+  await assert.rejects(
+    scanBorder({quadrants:8,primary:7,radius:DEFAULT_MAX_COORD,maxCoord:DEFAULT_MAX_COORD},
+      async()=>({candidates:[]}),()=>true,()=>false,()=>{}),
+    /incompatible format/,
+  );
 });
 
 test("retain best global scores and deduplicate overlapping tiles",()=>{

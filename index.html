@@ -278,6 +278,12 @@
                   <label><input type="checkbox" name="area-quadrant" value="4" checked> −X / +Z</label>
                 </div>
                 <small>Zero counts as positive. Pins and camera estimates stay in the checked quadrants.</small>
+                <label>World-scan scoring
+                  <select name="search-mode">
+                    <option value="normal_world" selected>Normal world · gentle spawn preference</option>
+                    <option value="unstable_smp">Unstable SMP · uniform distance scoring</option>
+                  </select>
+                </label>
               </fieldset>
               <label>Search range
                 <select name="radius">
@@ -287,7 +293,8 @@
                   <option value="2048" selected>2,048 blocks</option>
                   <option value="4096">4,096 blocks</option>
                   <option value="8192">8,192 blocks</option>
-                  <option value="29999984">Origin → world border</option>
+                  <option value="12000000">Origin → ±12,000,000</option>
+                  <option value="30000000">Origin → ±30,000,000</option>
                 </select>
               </label>
               <label>Center X
@@ -296,7 +303,7 @@
               <label>Center Z
                 <input name="center-z" type="number" value="0" min="-29999999" max="29999999" required>
               </label>
-              <p class="step-note" id="border-note" hidden>Starts at 0, 0 and works outward to ±29,999,984. This samples terrain and can take years to finish. Pause to inspect matches. The latest scan saves measurements and pins locally after each tile. Use the same settings and frames to resume.</p>
+              <p class="step-note" id="border-note" hidden>Starts at 0, 0 and works outward to the selected world limit. This samples terrain and may take a long time. Pause to inspect matches. The latest scan saves measurements and pins locally after each tile. Use the same settings and frames to resume.</p>
               <button class="primary" type="submit">Find areas</button>
             </form>
             <button type="button" id="forget-border" hidden>Clear saved scan progress</button>
