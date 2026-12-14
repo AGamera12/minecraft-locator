@@ -1,3 +1,237 @@
+use super::Dimension;
+
+pub(super) struct BiomeDefinition {
+    pub id: i32,
+    pub key: &'static str,
+    pub label: &'static str,
+    pub dimension: Dimension,
+    pub category: &'static str,
+    pub min_version_bundle: Option<&'static str>,
+}
+
+macro_rules! biome {
+    ($id:literal, $key:literal, $label:literal, $dimension:ident, $category:literal) => {
+        BiomeDefinition {
+            id: $id,
+            key: $key,
+            label: $label,
+            dimension: Dimension::$dimension,
+            category: $category,
+            min_version_bundle: None,
+        }
+    };
+}
+
+macro_rules! pale_garden {
+    () => {
+        BiomeDefinition {
+            id: 186,
+            key: "pale_garden",
+            label: "Pale Garden",
+            dimension: Dimension::Overworld,
+            category: "Forests",
+            min_version_bundle: Some("bundle_1_21_4_to_1_21_11"),
+        }
+    };
+}
+
+pub(super) const BIOMES: &[BiomeDefinition] = &[
+    biome!(0, "ocean", "Ocean", Overworld, "Oceans"),
+    biome!(1, "plains", "Plains", Overworld, "Plains / Savanna"),
+    biome!(2, "desert", "Desert", Overworld, "Arid"),
+    biome!(
+        3,
+        "windswept_hills",
+        "Windswept hills",
+        Overworld,
+        "Mountains"
+    ),
+    biome!(4, "forest", "Forest", Overworld, "Forests"),
+    biome!(5, "taiga", "Taiga", Overworld, "Forests"),
+    biome!(6, "swamp", "Swamp", Overworld, "Swamps / Rivers"),
+    biome!(7, "river", "River", Overworld, "Swamps / Rivers"),
+    biome!(8, "nether_wastes", "Nether wastes", Nether, "Nether"),
+    biome!(9, "the_end", "The End", End, "End"),
+    biome!(10, "frozen_ocean", "Frozen ocean", Overworld, "Oceans"),
+    biome!(
+        11,
+        "frozen_river",
+        "Frozen river",
+        Overworld,
+        "Swamps / Rivers"
+    ),
+    biome!(
+        12,
+        "snowy_plains",
+        "Snowy plains",
+        Overworld,
+        "Plains / Savanna"
+    ),
+    biome!(
+        14,
+        "mushroom_fields",
+        "Mushroom fields",
+        Overworld,
+        "Forests"
+    ),
+    biome!(16, "beach", "Beach", Overworld, "Oceans"),
+    biome!(21, "jungle", "Jungle", Overworld, "Forests"),
+    biome!(23, "sparse_jungle", "Sparse jungle", Overworld, "Forests"),
+    biome!(24, "deep_ocean", "Deep ocean", Overworld, "Oceans"),
+    biome!(25, "stony_shore", "Stony shore", Overworld, "Oceans"),
+    biome!(26, "snowy_beach", "Snowy beach", Overworld, "Oceans"),
+    biome!(27, "birch_forest", "Birch forest", Overworld, "Forests"),
+    biome!(29, "dark_forest", "Dark forest", Overworld, "Forests"),
+    biome!(30, "snowy_taiga", "Snowy taiga", Overworld, "Forests"),
+    biome!(
+        32,
+        "old_growth_pine_taiga",
+        "Old growth pine taiga",
+        Overworld,
+        "Forests"
+    ),
+    biome!(
+        34,
+        "windswept_forest",
+        "Windswept forest",
+        Overworld,
+        "Mountains"
+    ),
+    biome!(35, "savanna", "Savanna", Overworld, "Plains / Savanna"),
+    biome!(
+        36,
+        "savanna_plateau",
+        "Savanna plateau",
+        Overworld,
+        "Plains / Savanna"
+    ),
+    biome!(37, "badlands", "Badlands", Overworld, "Arid"),
+    biome!(38, "wooded_badlands", "Wooded badlands", Overworld, "Arid"),
+    biome!(40, "small_end_islands", "Small End islands", End, "End"),
+    biome!(41, "end_midlands", "End midlands", End, "End"),
+    biome!(42, "end_highlands", "End highlands", End, "End"),
+    biome!(43, "end_barrens", "End barrens", End, "End"),
+    biome!(44, "warm_ocean", "Warm ocean", Overworld, "Oceans"),
+    biome!(45, "lukewarm_ocean", "Lukewarm ocean", Overworld, "Oceans"),
+    biome!(46, "cold_ocean", "Cold ocean", Overworld, "Oceans"),
+    biome!(
+        47,
+        "deep_warm_ocean",
+        "Deep warm ocean",
+        Overworld,
+        "Oceans"
+    ),
+    biome!(
+        48,
+        "deep_lukewarm_ocean",
+        "Deep lukewarm ocean",
+        Overworld,
+        "Oceans"
+    ),
+    biome!(
+        49,
+        "deep_cold_ocean",
+        "Deep cold ocean",
+        Overworld,
+        "Oceans"
+    ),
+    biome!(
+        50,
+        "deep_frozen_ocean",
+        "Deep frozen ocean",
+        Overworld,
+        "Oceans"
+    ),
+    biome!(
+        129,
+        "sunflower_plains",
+        "Sunflower plains",
+        Overworld,
+        "Plains / Savanna"
+    ),
+    biome!(
+        131,
+        "windswept_gravelly_hills",
+        "Windswept gravelly hills",
+        Overworld,
+        "Mountains"
+    ),
+    biome!(132, "flower_forest", "Flower forest", Overworld, "Forests"),
+    biome!(140, "ice_spikes", "Ice spikes", Overworld, "Mountains"),
+    biome!(
+        155,
+        "old_growth_birch_forest",
+        "Old growth birch forest",
+        Overworld,
+        "Forests"
+    ),
+    biome!(
+        160,
+        "old_growth_spruce_taiga",
+        "Old growth spruce taiga",
+        Overworld,
+        "Forests"
+    ),
+    biome!(
+        163,
+        "windswept_savanna",
+        "Windswept savanna",
+        Overworld,
+        "Plains / Savanna"
+    ),
+    biome!(165, "eroded_badlands", "Eroded badlands", Overworld, "Arid"),
+    biome!(168, "bamboo_jungle", "Bamboo jungle", Overworld, "Forests"),
+    biome!(
+        170,
+        "soul_sand_valley",
+        "Soul Sand Valley",
+        Nether,
+        "Nether"
+    ),
+    biome!(171, "crimson_forest", "Crimson forest", Nether, "Nether"),
+    biome!(172, "warped_forest", "Warped forest", Nether, "Nether"),
+    biome!(173, "basalt_deltas", "Basalt deltas", Nether, "Nether"),
+    biome!(
+        174,
+        "dripstone_caves",
+        "Dripstone caves",
+        Overworld,
+        "Caves"
+    ),
+    biome!(175, "lush_caves", "Lush caves", Overworld, "Caves"),
+    biome!(177, "meadow", "Meadow", Overworld, "Plains / Savanna"),
+    biome!(178, "grove", "Grove", Overworld, "Forests"),
+    biome!(179, "snowy_slopes", "Snowy slopes", Overworld, "Mountains"),
+    biome!(180, "jagged_peaks", "Jagged peaks", Overworld, "Mountains"),
+    biome!(181, "frozen_peaks", "Frozen peaks", Overworld, "Mountains"),
+    biome!(182, "stony_peaks", "Stony peaks", Overworld, "Mountains"),
+    biome!(183, "deep_dark", "Deep dark", Overworld, "Caves"),
+    biome!(
+        184,
+        "mangrove_swamp",
+        "Mangrove swamp",
+        Overworld,
+        "Swamps / Rivers"
+    ),
+    biome!(185, "cherry_grove", "Cherry grove", Overworld, "Forests"),
+    pale_garden!(),
+];
+
+pub(super) fn climate_tags(category: &str) -> &'static [&'static str] {
+    match category {
+        "Oceans" => &["wet", "coastal"],
+        "Plains / Savanna" => &["open", "temperate"],
+        "Arid" => &["dry", "warm"],
+        "Mountains" => &["elevated", "cool"],
+        "Forests" => &["wooded", "temperate"],
+        "Swamps / Rivers" => &["wet", "lowland"],
+        "Caves" => &["underground"],
+        "Nether" => &["nether"],
+        "End" => &["end"],
+        _ => &[],
+    }
+}
+
 // One bit per confirmed clue. All required biomes must occur in the same
 // circular neighborhood. The sampler includes a halo beyond tile boundaries.
 pub(super) struct Filter {

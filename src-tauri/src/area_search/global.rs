@@ -258,6 +258,8 @@ fn run_inner(
     }
     let mut result = SearchResult {
         seed: seed.to_string(),
+        version: req.version.clone(),
+        generation_bundle: resolve_version_bundle(&req.version)?.bundle_label,
         origin,
         size: 1,
         step: 1024,

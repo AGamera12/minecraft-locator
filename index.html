@@ -72,7 +72,7 @@
 
             <label>
               <input type="radio" name="search-modes" value="area" required />
-              <span>Find general area</span><small>Java 1.21.1 / 1.21.3</small>
+              <span>Find general area</span><small>Java 1.20.4–1.21.11</small>
             </label>
 
             <button class="primary" type="submit">Continue</button>
@@ -199,9 +199,22 @@
             <div class="world-field">
               <label for="versions">Minecraft Java version</label>
               <select name="versions" id="versions">
-                <option value="1.21.1">1.21.1</option>
-                <option value="1.21.3">1.21.3</option>
+                <optgroup label="1.21.4–1.21.11 · Pale Garden generation">
+                  <option value="1.21.11">1.21.11</option><option value="1.21.10">1.21.10</option>
+                  <option value="1.21.9">1.21.9</option><option value="1.21.8">1.21.8</option>
+                  <option value="1.21.7">1.21.7</option><option value="1.21.6">1.21.6</option>
+                  <option value="1.21.5">1.21.5</option><option value="1.21.4">1.21.4</option>
+                </optgroup>
+                <optgroup label="1.21–1.21.3 · Trial Chambers generation">
+                  <option value="1.21.3" selected>1.21.3</option><option value="1.21.2">1.21.2</option>
+                  <option value="1.21.1">1.21.1</option><option value="1.21">1.21</option>
+                </optgroup>
+                <optgroup label="1.20.4–1.20.6 · Cherry Grove generation">
+                  <option value="1.20.6">1.20.6</option><option value="1.20.5">1.20.5</option>
+                  <option value="1.20.4">1.20.4</option>
+                </optgroup>
               </select>
+              <output id="version-bundle" class="version-bundle" aria-live="polite"></output>
             </div>
             <div class="world-field">
               <label for="world-seed">World seed</label>
@@ -231,9 +244,11 @@
             <p id="area-instructions" class="step-note">Choose a biome and limit the search to a square in the vanilla Overworld.</p>
             <form id="area-form" class="area-form">
               <label class="manual-biome">Biome to find
+                <input id="primary-biome-search" type="search" placeholder="Search biomes" aria-label="Search biomes to find">
                 <select id="primary-biome" name="primary" required></select>
               </label>
               <label class="manual-biome">Nearby biome (optional)
+                <input id="nearby-biome-search" type="search" placeholder="Search biomes" aria-label="Search nearby biomes">
                 <select id="nearby-biome" name="nearby"><option value="">Any</option></select>
               </label>
               <label class="manual-biome">Maximum distance from the primary biome

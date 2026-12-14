@@ -1,4 +1,5 @@
 import type { SearchGroup, SearchRequest, SearchResult } from "./area-search";
+import { generationBundleLabel } from "./version-bundles.ts";
 
 export const BORDER = 29_999_984;
 export const DEFAULT_MAX_COORD = 12_000_000;
@@ -165,7 +166,8 @@ export async function scanBorder(request: SearchRequest,
   const total = order.length;
   if(total===0) {
     return {
-      seed:request.seed,origin:{x:0,z:0},size:1,step:1024,cells:[0],candidates:[],
+      seed:request.seed,version:request.version,generationBundle:generationBundleLabel(request.version),
+      origin:{x:0,z:0},size:1,step:1024,cells:[0],candidates:[],
       surface:true,tilesDone:0,tilesTotal:0,
     };
   }
@@ -208,7 +210,9 @@ export async function scanBorder(request: SearchRequest,
     const limit = request.debugMode || request.topK === 60 ? 60 : 10;
     const candidates = mergePins(result?.candidates ?? [], part.candidates, request.primary === -1, limit);
     // Map tiles are fetched on demand. Never save a world-sized raster.
-    result = { seed: part.seed, surface: true, candidates, globalPool:part.globalPool,
+    result = { seed: part.seed, version:part.version ?? request.version,
+      generationBundle:part.generationBundle ?? generationBundleLabel(request.version),
+      surface: true, candidates, globalPool:part.globalPool,
       origin: candidates[0]?.position ?? {x: 0, z: 0}, size: 1, step: 1024, cells: [0],
       deepChecked: (result?.deepChecked ?? 0) + (part.deepChecked ?? 0),
       biomeTested: part.biomeTested == null ? undefined : (result?.biomeTested ?? 0) + part.biomeTested,

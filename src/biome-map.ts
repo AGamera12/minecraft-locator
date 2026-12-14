@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { biomePalette } from "./biome-registry";
 
 export interface MapPoint { x: number; z: number }
 type MapDimension = "overworld" | "nether" | "end";
@@ -17,32 +18,7 @@ interface MapCandidate {
   nearbyPosition: MapPoint | null;
 }
 
-const palette: Record<number, readonly [string, string]> = {
-  8: ["Nether wastes", "#b7473d"], 9: ["The End", "#c5bc9b"],
-  41: ["Small End islands", "#bbb19c"], 42: ["End Midlands", "#c8bea7"],
-  43: ["End Highlands", "#d0c4aa"],
-  170: ["Soul Sand Valley", "#b08e8c"], 171: ["Crimson forest", "#8c3f56"],
-  172: ["Warped forest", "#347d78"], 173: ["Basalt deltas", "#68656d"],
-  0: ["Ocean", "#a9c5e1"], 1: ["Plains", "#c5d6a5"], 2: ["Desert", "#ecdbad"],
-  3: ["Windswept hills", "#b9c9be"], 4: ["Forest", "#98bc9b"], 5: ["Taiga", "#85afaa"],
-  6: ["Swamp", "#a2b198"], 7: ["River", "#89b2e0"], 10: ["Frozen ocean", "#c6d6e5"],
-  11: ["Frozen river", "#aacaeb"], 12: ["Snowy plains", "#dde6ec"],
-  14: ["Mushroom fields", "#c4a4b9"], 16: ["Beach", "#e7dcb8"], 21: ["Jungle", "#92ba83"],
-  23: ["Sparse jungle", "#a4c391"], 24: ["Deep ocean", "#93adce"], 25: ["Stony shore", "#c5c6bd"],
-  26: ["Snowy beach", "#e5e3d5"], 27: ["Birch forest", "#b0c9a0"], 29: ["Dark forest", "#84a38a"],
-  30: ["Snowy taiga", "#b6cfd0"], 32: ["Old growth pine taiga", "#90a99c"],
-  34: ["Windswept forest", "#a8b8ae"], 35: ["Savanna", "#d4d299"], 36: ["Savanna plateau", "#cbc68b"],
-  37: ["Badlands", "#dfb597"], 38: ["Wooded badlands", "#ceab8e"],
-  44: ["Warm ocean", "#9dced8"], 45: ["Lukewarm ocean", "#a2c9dc"], 46: ["Cold ocean", "#acc4dd"],
-  48: ["Deep lukewarm ocean", "#9dbbd6"], 49: ["Deep cold ocean", "#95acc9"], 50: ["Deep frozen ocean", "#adbecf"],
-  129: ["Sunflower plains", "#d2d69e"], 131: ["Windswept gravelly hills", "#aaafa7"],
-  132: ["Flower forest", "#c2cca5"], 140: ["Ice spikes", "#d1e6f4"],
-  155: ["Old growth birch forest", "#9ebc95"], 160: ["Old growth spruce taiga", "#8baea0"],
-  163: ["Windswept savanna", "#d4cda0"], 165: ["Eroded badlands", "#d6a488"], 168: ["Bamboo jungle", "#a7bd85"],
-  177: ["Meadow", "#bed3b0"], 178: ["Grove", "#c1d5ca"], 179: ["Snowy slopes", "#e2ebef"],
-  180: ["Jagged peaks", "#c7d4dd"], 181: ["Frozen peaks", "#d3dfee"], 182: ["Stony peaks", "#bbbdc4"],
-  184: ["Mangrove swamp", "#90bca8"], 185: ["Cherry grove", "#e3bbd1"],
-};
+const palette = biomePalette;
 
 const primaryColor = "#235889";
 const nearbyColor = "#905078";
@@ -50,11 +26,6 @@ const WORLD = 30_000_000;
 const TILE_SIZE = 64;
 const MAX_TILES = 240;
 const MAX_IN_FLIGHT = 4;
-const mapColors = new Map<number, string>([
-  [0, "#729ece"], [7, "#528fca"], [4, "#77a575"], [5, "#68968f"],
-  [1, "#b3cf81"], [2, "#ead28d"], [12, "#dce9f1"], [185, "#deaac8"],
-  [29, "#638b69"], [24, "#668ab5"], [37, "#dba37e"],
-]);
 
 interface TilePosition { x: number; z: number; step: number; dimension?:MapDimension }
 
@@ -136,7 +107,7 @@ export function setupBiomeMap(canvas: HTMLCanvasElement) {
         const color = id === 255 ? "#253240"
           : highlight.checked && id === primary ? primaryColor
           : highlight.checked && id === nearby ? nearbyColor
-          : mapColors.get(id) ?? palette[id]?.[1] ?? "#a9b5b8";
+          : palette[id]?.[1] ?? "#a9b5b8";
         rgb = Number.parseInt(color.slice(1), 16);
         colors.set(id, rgb);
       }

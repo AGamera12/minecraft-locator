@@ -1,7 +1,8 @@
 import { rankVariantCandidates, scanBorder, forgetBorder } from "./border-search";
 import { invoke } from "@tauri-apps/api/core";
-import { biomes, searchBiomes, searchTitle, setupAreaSearch } from "./area-search";
+import { searchBiomes, searchTitle, setupAreaSearch } from "./area-search";
 import type { SearchGroup, SearchRequest, SearchResult } from "./area-search";
+import { biomeAvailableInVersion, biomeUnavailableReason, biomesForDimensions, biomeRegistry } from "./biome-registry";
 import { inspectViews, showDiagnostics, reviewFrame, usableProfile } from "./photo-relief";
 import { setupCameraTool } from "./camera-tool";
 
@@ -104,21 +105,75 @@ window.addEventListener("DOMContentLoaded", () => {
     <label><input name="biome-ranking-only" type="checkbox"> Ranking only · do not exclude candidates</label>
     <label><input name="debug-ranking" type="checkbox"> Debug ranking · return Top 60 with score breakdowns</label>
     <small>Each pin must have all required biomes and no excluded biomes within this distance. Visible biome labels count as required. AI guesses only affect ranking. Biome names are exact. Sampling can miss small patches, so use Probably for uncertain labels.</small>
-    <details><summary>Choose required and excluded biomes</summary><div class="biome-rules"></div></details>
+    <details><summary>Choose required and excluded biomes</summary>
+      <input class="biome-rule-search" type="search" placeholder="Search biome clues">
+      <div class="biome-rules"></div>
+    </details>
     <small role="status"></small>`;
   element("photo-geometry").prepend(mix);
   const distance = mix.querySelector<HTMLInputElement>('[name="biome-radius"]')!;
   const rankingOnly = mix.querySelector<HTMLInputElement>('[name="biome-ranking-only"]')!;
   const rules = mix.querySelector(".biome-rules")!;
-  const confidence = [...biomes].sort((a,b)=>a[1].localeCompare(b[1])).map(([id,name])=>{
+  const ruleSearch = mix.querySelector<HTMLInputElement>(".biome-rule-search")!;
+  const ruleGroups=new Map<string,HTMLElement>();
+  const confidence = [...biomeRegistry].sort((a,b)=>a.category.localeCompare(b.category)||a.label.localeCompare(b.label)).map(biome=>{
+    let group=ruleGroups.get(biome.category);
+    if(!group) {
+      const section=document.createElement("section");
+      section.className="biome-rule-category";
+      const heading=document.createElement("h4");
+      heading.textContent=biome.category;
+      const entries=document.createElement("div");
+      entries.className="biome-rule-options";
+      section.append(heading,entries);
+      rules.append(section);
+      ruleGroups.set(biome.category,section);
+      group=section;
+    }
     const label=document.createElement("label");
-    label.textContent=name;
+    label.dataset.dimension=biome.dimension;
+    label.dataset.category=biome.category;
+    label.dataset.search=`${biome.key} ${biome.label} ${biome.category}`.toLocaleLowerCase();
+    label.style.setProperty("--biome-color",biome.color);
+    label.append(document.createTextNode(biome.label));
     const select=document.createElement("select");
     for(const [text,weight] of [["Unknown","0"],["Required nearby","5"],["Probably nearby","2"],["Unlikely nearby","-2"],["Exclude nearby","-5"]]) select.add(new Option(text,weight));
-    label.append(select);
-    rules.append(label);
-    return {id,name,select};
+    const note=document.createElement("small");
+    note.hidden=true;
+    label.append(select,note);
+    group.querySelector(".biome-rule-options")!.append(label);
+    return {id:biome.id,name:biome.label,select,biome,label,note};
   });
+  function refreshBiomeRules() {
+    const dimensions=new Set(Array.from(areaForm.querySelectorAll<HTMLInputElement>('[name="area-dimension"]:checked'),box=>box.value));
+    if(!dimensions.size)dimensions.add("overworld");
+    const query=ruleSearch.value.trim().toLocaleLowerCase();
+    const version=String((worldForm.elements.namedItem("versions") as HTMLSelectElement).value);
+    for(const entry of confidence) {
+      const visible=dimensions.has(entry.biome.dimension)&&entry.label.dataset.search!.includes(query);
+      entry.label.hidden=!visible;
+      const unavailable=!biomeAvailableInVersion(entry.biome,version);
+      entry.select.disabled=unavailable;
+      if((unavailable||!dimensions.has(entry.biome.dimension))&&Number(entry.select.value)!==0)entry.select.value="0";
+      entry.label.classList.toggle("biome-unavailable",unavailable);
+      entry.note.textContent=biomeUnavailableReason(entry.biome,version);
+      entry.note.hidden=!unavailable;
+    }
+    for(const group of ruleGroups.values())
+      group.hidden=!group.querySelector(".biome-rule-options")!.querySelector("label:not([hidden])");
+  }
+  ruleSearch.addEventListener("input",refreshBiomeRules);
+  areaForm.addEventListener("change",event=>{
+    if((event.target as HTMLElement).matches('[name="area-dimension"]')) {
+      refreshBiomeRules();
+      renderScreenshots();
+    }
+  });
+  worldForm.addEventListener("change",event=>{
+    refreshBiomeRules();
+    if((event.target as HTMLElement).id==="versions")renderScreenshots();
+  });
+  refreshBiomeRules();
   function updateMix() {
     const visible = new Set(photoClues());
     const include:string[]=[], exclude:string[]=[];
@@ -356,17 +411,50 @@ window.addEventListener("DOMContentLoaded", () => {
           });
           item.append(review);
         }
-        const label = document.createElement("label");
+        const label=document.createElement("label");
+        const search=document.createElement("input");
+        search.type="search";
+        search.placeholder="Search biome";
+        search.setAttribute("aria-label","Search visible biome clue");
         const select = document.createElement("select");
         select.add(new Option("No biome clue (use skyline)", ""));
-        for (const [id, title] of biomes) select.add(new Option(title, String(id)));
+        const dimensions=[...areaForm.querySelectorAll<HTMLInputElement>('[name="area-dimension"]:checked')].map(box=>box.value);
+        const activeDimensions=new Set(dimensions.length?dimensions:["overworld"]);
+        const version=String((worldForm.elements.namedItem("versions") as HTMLSelectElement).value);
+        const selectedDimensions=(["overworld","nether","end"] as const).filter(dimension=>activeDimensions.has(dimension));
+        const selectedBiome=biomeRegistry.find(biome=>biome.id===attachment.biome);
+        if(selectedBiome&&!activeDimensions.has(selectedBiome.dimension))attachment.biome=undefined;
+        const filtered=biomesForDimensions(selectedDimensions);
+        for(const category of [...new Set(filtered.map(biome=>biome.category))]) {
+          const group=document.createElement("optgroup");
+          group.label=category;
+          for(const biome of filtered.filter(entry=>entry.category===category)) {
+            const unavailable=!biomeAvailableInVersion(biome,version);
+            const reason=biomeUnavailableReason(biome,version);
+            const option=new Option(`● ${biome.label}${unavailable?` (${reason})`:""}`,String(biome.id));
+            option.disabled=unavailable;
+            option.style.color=biome.color;
+            group.append(option);
+          }
+          select.append(group);
+        }
         select.value = String(attachment.biome ?? "");
+        search.addEventListener("input",()=>{
+          const query=search.value.trim().toLocaleLowerCase();
+          for(const option of [...select.options]) {
+            if(!option.value)continue;
+            option.hidden=!option.text.toLocaleLowerCase().includes(query);
+          }
+          for(const group of [...select.querySelectorAll("optgroup")]) {
+            group.hidden=[...group.children].every(option=>(option as HTMLOptionElement).hidden);
+          }
+        });
         select.addEventListener("change", () => {
           attachment.biome = select.value === "" ? undefined : Number(select.value);
           element("screenshot-status").textContent = "";
           resetResult();
         });
-        label.append("Visible biome (required unless overridden in biome filters) ", select);
+        label.append("Visible biome (required unless overridden in biome filters) ", search, select);
         item.append(label);
       }
       item.append(removeButton);
