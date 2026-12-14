@@ -23,7 +23,7 @@ export const biomes = [
 type PoolEntry = {x:number; z:number; quality:number};
 export type SearchMode = "normal_world" | "unstable_smp";
 interface Candidate {
-  signals?: {biome:number; water:number|null; skyline:number; joint:number; source:string; anchor:MapPoint};
+  signals?: {biome:number; water:number|null; skyline:number; joint:number; reliefElevationScore:number; waterlineShoreScore:number; surfaceVegetationScore:number; multiClipConsistencyScore:number; totalScore:number; source:string; anchor:MapPoint};
   position: MapPoint;
   distanceFromCenter: number;
   nearbyPosition: MapPoint | null;
@@ -52,7 +52,20 @@ export interface SearchResult {
   tilesTotal?: number;
 }
 
+export interface SceneFeatures {
+  horizonY:number; skyFraction:number; terrainFraction:number; thetaImg:number; cameraHeight:number;
+  reliefFlat:number; reliefUndulating:number; reliefSteep:number; elevationContrast:number;
+  cliffRidge:number; valleyBasin:number; waterVisible:number; waterConfidence:number;
+  shorelineConfidence:number; buildMaskConfidence:number; foliageSwamp:number;
+  foliageForest:number; foliageTaiga:number; surfaceGrass:number; surfaceMud:number;
+  surfaceSand:number; surfaceGravel:number; surfaceStone:number; surfaceSnow:number;
+  surfaceWater:number;
+}
+
 export interface SearchRequest {
+  sceneFeatures?: SceneFeatures[];
+  topK?: number;
+  debugMode?: boolean;
   globalPool?:PoolEntry[];
   verifyPool?:boolean;
   waterMasks?:number[][];
@@ -142,6 +155,8 @@ export function setupAreaSearch(form: HTMLFormElement, world: HTMLFormElement) {
       primary: Number(primary.value),
       nearby: nearby.value === "" ? null : Number(nearby.value),
       nearbyDistance: Number(fields.get("nearby-distance")),
+      debugMode: (form.elements.namedItem("debug-ranking") as HTMLInputElement)?.checked ?? false,
+      topK: (form.elements.namedItem("debug-ranking") as HTMLInputElement)?.checked ? 60 : 10,
     };
   }
 
@@ -158,6 +173,8 @@ export function setupAreaSearch(form: HTMLFormElement, world: HTMLFormElement) {
     set(form, "biome-radius", request.biomeRadius ?? 192);
     (form.elements.namedItem("biome-ranking-only") as HTMLInputElement).checked =
       request.biomeRadius == null && !!request.clues?.length;
+    (form.elements.namedItem("debug-ranking") as HTMLInputElement).checked =
+      request.debugMode === true || request.topK === 60;
     set(form, "photo-coast", request.photoCoast ?? "");
     set(form, "photo-depth", request.vanilla ? "vanilla" : request.deepSearch ? "deep" : "quick");
     set(form, "area-fov", request.fov ?? 95);
@@ -273,6 +290,9 @@ export function setupAreaSearch(form: HTMLFormElement, world: HTMLFormElement) {
         const s=candidate.signals;
         const show=(v:number|null)=>v==null?"unknown":(100*v).toFixed(1);
         details.textContent += ` · Biomes ${show(s.biome)} · Water ${show(s.water)} · Skyline ${show(s.skyline)} · Joint ${show(s.joint)}`;
+        if (request.debugMode || request.topK===60) {
+          details.textContent += ` · Relief ${show(s.reliefElevationScore)} · Shore ${show(s.waterlineShoreScore)} · Vegetation ${show(s.surfaceVegetationScore)} · Consistency ${show(s.multiClipConsistencyScore)} · Total ${show(s.totalScore)}`;
+        }
         details.title="Scores out of 100. Joint measures camera spacing and agreement of projected peaks. Water uses the sampled Y = 62 contour.";
       } else if (candidate.rankScore != null && candidate.poses?.length) {
         const degrees = candidate.rankScore * 180 / Math.PI;

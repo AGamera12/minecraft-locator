@@ -33,6 +33,9 @@ fn default_fov() -> f32 {
 fn default_max_coord() -> i64 {
     12_000_000
 }
+fn default_top_k() -> usize {
+    10
+}
 fn quadrant(p: Point) -> u8 {
     1 << (u8::from(p.x >= 0) + 2 * u8::from(p.z >= 0))
 }
@@ -134,6 +137,42 @@ pub struct SearchRequest {
     max_coord: i64,
     #[serde(default)]
     search_mode: SearchMode,
+    #[serde(default)]
+    scene_features: Vec<SceneFeatures>,
+    #[serde(default = "default_top_k")]
+    top_k: usize,
+    #[serde(default)]
+    debug_mode: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneFeatures {
+    horizon_y: f32,
+    sky_fraction: f32,
+    terrain_fraction: f32,
+    theta_img: f32,
+    camera_height: f32,
+    relief_flat: f32,
+    relief_undulating: f32,
+    relief_steep: f32,
+    elevation_contrast: f32,
+    cliff_ridge: f32,
+    valley_basin: f32,
+    water_visible: f32,
+    water_confidence: f32,
+    shoreline_confidence: f32,
+    build_mask_confidence: f32,
+    foliage_swamp: f32,
+    foliage_forest: f32,
+    foliage_taiga: f32,
+    surface_grass: f32,
+    surface_mud: f32,
+    surface_sand: f32,
+    surface_gravel: f32,
+    surface_stone: f32,
+    surface_snow: f32,
+    surface_water: f32,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -274,6 +313,15 @@ fn parse_version(version: &str) -> Result<i32, String> {
 }
 
 fn validate(request: &SearchRequest) -> Result<(i64, i32, Point), String> {
+    if request.top_k != 10 && request.top_k != 60 {
+        return Err("Top-k ranking must be 10 or 60.".into());
+    }
+    if request.debug_mode && request.top_k != 60 {
+        return Err("Debug mode requires Top 60 ranking.".into());
+    }
+    if request.scene_features.len() > 10 {
+        return Err("Supply scene features for at most ten screenshots.".into());
+    }
     if !(1..=15).contains(&request.quadrants) {
         return Err("Select one or more quadrants in the search square.".into());
     }
@@ -802,10 +850,50 @@ fn search(request: SearchRequest) -> Result<SearchResult, String> {
                 .is_empty()
                 .cmp(&b.1.skyline_previews.is_empty())
                 .then_with(|| a.0.total_cmp(&b.0))
+                .then_with(|| b.1.position.x.cmp(&a.1.position.x))
+                .then_with(|| b.1.position.z.cmp(&a.1.position.z))
         });
         candidates = Vec::new();
         for (score, mut candidate) in ranked {
             candidate.rank_score = Some(score);
+            let biome = (1. - candidate.climate_loss).clamp(0., 1.);
+            let relief = request
+                .scene_features
+                .iter()
+                .map(|scene| scene.elevation_contrast)
+                .sum::<f32>()
+                / request.scene_features.len().max(1) as f32;
+            let water = request
+                .scene_features
+                .iter()
+                .map(|scene| scene.water_confidence)
+                .sum::<f32>()
+                / request.scene_features.len().max(1) as f32;
+            let vegetation = request
+                .scene_features
+                .iter()
+                .map(|scene| scene.foliage_swamp + scene.foliage_forest + scene.foliage_taiga)
+                .sum::<f32>()
+                / (3. * request.scene_features.len().max(1) as f32);
+            let consistency = if candidate.poses.len() > 1 {
+                scene::joint(&candidate.poses).clamp(0., 1.)
+            } else {
+                1.
+            };
+            let total = (1. - score).clamp(0., 1.);
+            candidate.signals = Some(global::Signals {
+                biome,
+                water: (!request.scene_features.is_empty()).then_some(water),
+                skyline: candidate.rank_score.map_or(0., |v| 1. - v).clamp(0., 1.),
+                joint: consistency,
+                relief_elevation_score: relief,
+                waterline_shore_score: water,
+                surface_vegetation_score: vegetation,
+                multi_clip_consistency_score: consistency,
+                total_score: total,
+                source: "Post-biome scene detail rerank".into(),
+                anchor: candidate.position,
+            });
             if visual
                 && candidates.iter().any(|other: &Candidate| {
                     distance_sq(other.position, candidate.position)
@@ -822,7 +910,8 @@ fn search(request: SearchRequest) -> Result<SearchResult, String> {
                 continue;
             }
             candidates.push(candidate);
-            if candidates.len() == MAX_RESULTS * request.quadrants.count_ones() as usize {
+            let result_limit = if request.top_k == 60 { 60 } else { 10 };
+            if candidates.len() == result_limit {
                 break;
             }
         }
@@ -927,6 +1016,9 @@ mod tests {
             deep_search: false,
             max_coord: default_max_coord(),
             search_mode: SearchMode::default(),
+            scene_features: vec![],
+            top_k: default_top_k(),
+            debug_mode: false,
         })
         .unwrap();
 
@@ -966,6 +1058,9 @@ mod tests {
             deep_search: false,
             max_coord: default_max_coord(),
             search_mode: SearchMode::default(),
+            scene_features: vec![],
+            top_k: default_top_k(),
+            debug_mode: false,
         };
         let matching = search(request(vec![1])).unwrap();
         assert_eq!(matching.candidates.len(), 12);
@@ -1002,6 +1097,9 @@ mod tests {
             deep_search: true,
             max_coord: default_max_coord(),
             search_mode: SearchMode::default(),
+            scene_features: vec![],
+            top_k: default_top_k(),
+            debug_mode: false,
         })
         .unwrap();
         assert!(!result.candidates.is_empty());
@@ -1266,6 +1364,9 @@ mod accuracy_tests {
             verify_pool,
             max_coord: default_max_coord(),
             search_mode: SearchMode::NormalWorld,
+            scene_features: vec![],
+            top_k: default_top_k(),
+            debug_mode: false,
         };
         let mut results = Vec::new();
         for biome_radius in [192, 200] {

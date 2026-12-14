@@ -102,6 +102,7 @@ window.addEventListener("DOMContentLoaded", () => {
       <input name="biome-radius" type="number" min="128" max="512" step="1" value="192">
     </label>
     <label><input name="biome-ranking-only" type="checkbox"> Ranking only · do not exclude candidates</label>
+    <label><input name="debug-ranking" type="checkbox"> Debug ranking · return Top 60 with score breakdowns</label>
     <small>Each pin must have all required biomes and no excluded biomes within this distance. Visible biome labels count as required. AI guesses only affect ranking. Biome names are exact. Sampling can miss small patches, so use Probably for uncertain labels.</small>
     <details><summary>Choose required and excluded biomes</summary><div class="biome-rules"></div></details>
     <small role="status"></small>`;
@@ -502,6 +503,7 @@ window.addEventListener("DOMContentLoaded", () => {
         const { readings } = report;
         request.features = readings.map(r=>r.features);
         request.surfaces = readings.map(r=>r.surfaces);
+        request.sceneFeatures = readings.map(r=>r.sceneFeatures);
         if (!readings.length) throw new Error("No usable frames. Check the skyline masks.");
         if (border && request.deepSearch) {
           if (report.labels.length !== readings.length || report.views.some(v=>!v.reading))

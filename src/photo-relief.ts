@@ -58,7 +58,7 @@ export async function photoRelief(file: File, verticalFov = 95, excluded = new S
     const contextPixels=context.getImageData(0,0,canvas.width,canvas.height).data;
     let reading = skylineRelief(contextPixels, canvas.width, canvas.height, verticalFov, excluded);
     let neural: Awaited<ReturnType<typeof import("./neural").analyze>> | undefined;
-    const {features,surfaces}=scene(contextPixels,canvas.width,canvas.height,excluded);
+    const {features,surfaces,sceneFeatures}=scene(contextPixels,canvas.width,canvas.height,excluded);
     if (ai) {
       try {
         neural=await (await import("./neural")).analyze(image,verticalFov,excluded);
@@ -91,7 +91,7 @@ export async function photoRelief(file: File, verticalFov = 95, excluded = new S
       context.fillRect(i * step, y - 1, step, 2);
     });
     canvas.setAttribute("aria-label", "Detected skyline in pink");
-    return { ...reading, waterMask:waterMask(contextPixels,canvas.width,canvas.height,reading.profile,verticalFov), features, surfaces, neural, canvas, aspect: image.width / image.height };
+    return { ...reading, waterMask:waterMask(contextPixels,canvas.width,canvas.height,reading.profile,verticalFov), features, surfaces, sceneFeatures, neural, canvas, aspect: image.width / image.height };
   } finally {
     image.close();
   }

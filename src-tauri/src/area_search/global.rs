@@ -21,12 +21,17 @@ pub(super) struct Entry {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Signals {
-    biome: f32,
-    water: Option<f32>,
-    skyline: f32,
-    joint: f32,
-    source: String,
-    anchor: Point,
+    pub(super) biome: f32,
+    pub(super) water: Option<f32>,
+    pub(super) skyline: f32,
+    pub(super) joint: f32,
+    pub(super) relief_elevation_score: f32,
+    pub(super) waterline_shore_score: f32,
+    pub(super) surface_vegetation_score: f32,
+    pub(super) multi_clip_consistency_score: f32,
+    pub(super) total_score: f32,
+    pub(super) source: String,
+    pub(super) anchor: Point,
 }
 
 // The least promising entry is always at the root. The same 60 records
@@ -497,8 +502,86 @@ fn fit(
         biome
     };
     let joint = 1. - penalty;
-    let score = (0.25 * biome + 0.40 * sky + 0.15 * joint + water.unwrap_or_default() * 0.20)
-        / if water.is_some() { 1. } else { 0.8 };
+    let mut observed_relief = 0f32;
+    let mut observed_water = 0f32;
+    let mut observed_vegetation = 0f32;
+    let mut observed_consistency = 0f32;
+    let mut observed_build_mask = 0f32;
+    let mut observed_count = 0f32;
+    for scene in &req.scene_features {
+        observed_relief += scene.elevation_contrast * 0.35
+            + scene.relief_undulating * 0.30
+            + scene.relief_steep * 0.25
+            + scene.cliff_ridge * 0.10;
+        observed_water += scene.water_confidence * 0.45
+            + scene.shoreline_confidence * 0.35
+            + scene.water_visible * 0.20;
+        observed_vegetation += scene.foliage_swamp * 0.35
+            + scene.foliage_forest * 0.30
+            + scene.foliage_taiga * 0.25
+            + scene.surface_grass * 0.10;
+        observed_build_mask += scene.build_mask_confidence;
+        observed_count += 1.;
+    }
+    if observed_count > 0. {
+        observed_relief /= observed_count;
+        observed_water /= observed_count;
+        observed_vegetation /= observed_count;
+        observed_build_mask /= observed_count;
+    }
+    if req.scene_features.len() > 1 {
+        let mut comparisons = 0.;
+        for (i, a) in req.scene_features.iter().enumerate() {
+            for b in &req.scene_features[i + 1..] {
+                let da = (a.elevation_contrast - b.elevation_contrast).abs();
+                let dw = (a.water_confidence - b.water_confidence).abs();
+                let dv = (a.foliage_swamp - b.foliage_swamp).abs()
+                    + (a.foliage_forest - b.foliage_forest).abs()
+                    + (a.foliage_taiga - b.foliage_taiga).abs();
+                observed_consistency += 1. - ((da + dw + dv / 3.).clamp(0., 1.));
+                comparisons += 1.;
+            }
+        }
+        if comparisons > 0. {
+            observed_consistency /= comparisons;
+        }
+    } else if observed_count > 0. {
+        observed_consistency = 1.;
+    }
+    let mut high = f32::NEG_INFINITY;
+    let mut low = f32::INFINITY;
+    for &height in raw {
+        high = high.max(height);
+        low = low.min(height);
+    }
+    let candidate_relief = ((high - low) / 95.).clamp(0., 1.);
+    let relief_elevation_score = 1. - (candidate_relief - observed_relief).abs();
+    let waterline_shore_score = if observed_water > 0. {
+        water.map_or(observed_water * 0.25, |w| 1. - (w - observed_water).abs())
+    } else {
+        1.
+    };
+    let mut biome_vegetation = 0f32;
+    for &id in &grid {
+        biome_vegetation += match id {
+            6 | 184 => observed_vegetation * 0.35,
+            4 | 27 | 29 | 132 | 155 => observed_vegetation * 0.30,
+            5 | 30 | 32 | 33 | 160 => observed_vegetation * 0.25,
+            _ => 0.,
+        };
+    }
+    let surface_vegetation_score = ((biome_vegetation / grid.len().max(1) as f32 * 10.)
+        * (1. - observed_build_mask * 0.50))
+        .clamp(0., 1.);
+    let multi_clip_consistency_score = observed_consistency.clamp(0., 1.);
+    let total_score = (0.20 * biome
+        + 0.25 * relief_elevation_score
+        + 0.20 * waterline_shore_score
+        + 0.20 * surface_vegetation_score
+        + 0.10 * sky
+        + 0.05 * joint)
+        .clamp(0., 1.);
+    let score = 1. - total_score;
     let source = if req.vanilla {
         "Java base noise"
     } else {
@@ -518,6 +601,11 @@ fn fit(
             water,
             skyline: sky,
             joint,
+            relief_elevation_score,
+            waterline_shore_score,
+            surface_vegetation_score,
+            multi_clip_consistency_score,
+            total_score,
             source: source.into(),
             anchor: center,
         }),
@@ -600,6 +688,25 @@ fn verify(
             Ok(())
         })?;
     }
-    out.sort_by(|a, b| a.rank_score.unwrap().total_cmp(&b.rank_score.unwrap()));
-    Ok(out)
+    out.sort_by(|a, b| {
+        a.rank_score
+            .unwrap()
+            .total_cmp(&b.rank_score.unwrap())
+            .then_with(|| b.position.x.cmp(&a.position.x))
+            .then_with(|| b.position.z.cmp(&a.position.z))
+    });
+    let mut deduplicated = Vec::with_capacity(req.top_k);
+    for candidate in out {
+        if deduplicated
+            .iter()
+            .any(|kept: &Candidate| distance_sq(kept.position, candidate.position) < 256 * 256)
+        {
+            continue;
+        }
+        deduplicated.push(candidate);
+        if deduplicated.len() == req.top_k {
+            break;
+        }
+    }
+    Ok(deduplicated)
 }

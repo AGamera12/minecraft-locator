@@ -79,7 +79,7 @@ export function tileOrder(mask: number, maxCoord: number, mode: "normal_world" |
 
 type Pin = SearchResult["candidates"][number];
 
-export function mergePins(existing: Pin[], incoming: Pin[], visual: boolean) {
+export function mergePins(existing: Pin[], incoming: Pin[], visual: boolean, limit = 48) {
   const pins = [...existing, ...incoming.map(pin => ({
     ...pin, distanceFromCenter: Math.round(Math.hypot(pin.position.x, pin.position.z)),
   }))];
@@ -93,7 +93,7 @@ export function mergePins(existing: Pin[], incoming: Pin[], visual: boolean) {
     if (best.some(p => Math.hypot(p.position.x - pin.position.x,
       p.position.z - pin.position.z) < (visual ? 160 : 128))) continue;
     best.push(pin);
-    if (best.length === 48) break;
+    if (best.length === limit) break;
   }
   return best;
 }
@@ -143,7 +143,8 @@ export async function scanBorder(request: SearchRequest,
     }
     if (!active()) return;
     done++;
-    const candidates = mergePins(result?.candidates ?? [], part.candidates, request.primary === -1);
+    const limit = request.debugMode || request.topK === 60 ? 60 : 10;
+    const candidates = mergePins(result?.candidates ?? [], part.candidates, request.primary === -1, limit);
     // Map tiles are fetched on demand. Never save a world-sized raster.
     result = { seed: part.seed, surface: true, candidates, globalPool:part.globalPool,
       origin: candidates[0]?.position ?? {x: 0, z: 0}, size: 1, step: 1024, cells: [0],
