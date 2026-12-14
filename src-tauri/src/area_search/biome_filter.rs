@@ -74,4 +74,16 @@ mod tests {
         grid[12] = 0;
         assert!(!f.accepts(&grid, 12));
     }
+
+    #[test]
+    fn radius_200_keeps_a_196_block_required_biome() {
+        let side = 101;
+        let center = 50 * side + 50;
+        let mut grid = vec![0; side * side];
+        grid[50 * side + 99] = 6;
+        let exact_200 = Filter::new(&[(6, 5)], 200, 4, side as i32);
+        let rounded_192 = Filter::new(&[(6, 5)], 192, 4, side as i32);
+        assert!(exact_200.accepts(&grid, center));
+        assert!(!rounded_192.accepts(&grid, center));
+    }
 }

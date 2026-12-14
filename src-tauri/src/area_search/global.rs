@@ -4,11 +4,18 @@ use std::collections::BinaryHeap;
 
 const LIMIT: usize = 60;
 pub(super) static VERIFIED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub(super) fn mode_prior(mode: SearchMode, x: i32, z: i32) -> f32 {
+    match mode {
+        SearchMode::NormalWorld => (-(f64::from(x).hypot(f64::from(z))) / 2_000_000.).exp() as f32,
+        SearchMode::UnstableSmp => 1.,
+    }
+}
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(super) struct Entry {
-    quality: i32,
-    x: i32,
-    z: i32,
+    pub(super) quality: i32,
+    pub(super) x: i32,
+    pub(super) z: i32,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -72,8 +79,8 @@ pub(super) fn run(
     if input.len() > LIMIT
         || input.iter().any(|e| {
             !(0..=1_000_000).contains(&e.quality)
-                || !(-29_999_984..29_999_984).contains(&e.x)
-                || !(-29_999_984..29_999_984).contains(&e.z)
+                || !(-WORLD_LIMIT..WORLD_LIMIT).contains(&e.x)
+                || !(-WORLD_LIMIT..WORLD_LIMIT).contains(&e.z)
         })
         || req.primary != -1
         || !req.deep_search
@@ -146,6 +153,7 @@ pub(super) fn run(
         } else {
             scene
         };
+        let score = 0.95 * score + 0.05 * mode_prior(req.search_mode, p.x, p.z);
         offer(
             &mut heap,
             Entry {
@@ -177,6 +185,28 @@ mod tests {
         }
         assert_eq!(h.len(), 60);
         assert_eq!(h.peek().unwrap().0.quality, 941);
+    }
+
+    #[test]
+    fn ranked_pool_is_independent_of_parallel_completion_order() {
+        let entries = (0..256)
+            .map(|i| Entry {
+                quality: (i * 37) % 101,
+                x: i * 512 - 65_536,
+                z: i * 128 - 32_768,
+            })
+            .collect::<Vec<_>>();
+        let retain = |order: Vec<Entry>| {
+            let mut heap = BinaryHeap::new();
+            for entry in order {
+                offer(&mut heap, entry);
+            }
+            heap.into_sorted_vec()
+        };
+        assert_eq!(
+            retain(entries.clone()),
+            retain(entries.into_iter().rev().collect())
+        );
     }
 }
 

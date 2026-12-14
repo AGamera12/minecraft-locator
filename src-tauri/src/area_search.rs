@@ -30,6 +30,9 @@ fn all_quadrants() -> u8 {
 fn default_fov() -> f32 {
     95.
 }
+fn default_max_coord() -> i64 {
+    12_000_000
+}
 fn quadrant(p: Point) -> u8 {
     1 << (u8::from(p.x >= 0) + 2 * u8::from(p.z >= 0))
 }
@@ -67,6 +70,19 @@ unsafe extern "C" {
 enum CoastClue {
     MostlyLand,
     WaterSurrounds,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+enum SearchMode {
+    NormalWorld,
+    UnstableSmp,
+}
+
+impl Default for SearchMode {
+    fn default() -> Self {
+        Self::NormalWorld
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -114,6 +130,10 @@ pub struct SearchRequest {
     global_pool: Option<Vec<global::Entry>>,
     #[serde(default)]
     verify_pool: bool,
+    #[serde(default = "default_max_coord")]
+    max_coord: i64,
+    #[serde(default)]
+    search_mode: SearchMode,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -257,6 +277,15 @@ fn validate(request: &SearchRequest) -> Result<(i64, i32, Point), String> {
     if !(1..=15).contains(&request.quadrants) {
         return Err("Select one or more quadrants in the search square.".into());
     }
+    if !matches!(request.max_coord, 12_000_000 | 30_000_000) {
+        return Err("Choose a supported world-search limit.".into());
+    }
+    if request
+        .biome_radius
+        .is_some_and(|radius| request.primary != -1 || !(128..=512).contains(&radius))
+    {
+        return Err("Choose a supported biome filter distance for screenshot search.".into());
+    }
     if !(30.0..=110.0).contains(&request.fov)
         || request.aspects.len() > 8
         || request.aspects.iter().any(|a| !(0.1..=10.).contains(a))
@@ -381,10 +410,7 @@ fn search(request: SearchRequest) -> Result<SearchResult, String> {
     {
         return Err("Supply up to eight screenshot skyline profiles.".into());
     }
-    if let Some(radius) = request.biome_radius {
-        if request.primary != -1 || !matches!(radius, 128 | 192 | 256 | 384 | 512) {
-            return Err("Choose a supported biome filter distance for screenshot search.".into());
-        }
+    if request.biome_radius.is_some() {
         let mut unique = std::collections::HashSet::new();
         if request
             .clues
@@ -899,6 +925,8 @@ mod tests {
             global_pool: None,
             verify_pool: false,
             deep_search: false,
+            max_coord: default_max_coord(),
+            search_mode: SearchMode::default(),
         })
         .unwrap();
 
@@ -936,6 +964,8 @@ mod tests {
             global_pool: None,
             verify_pool: false,
             deep_search: false,
+            max_coord: default_max_coord(),
+            search_mode: SearchMode::default(),
         };
         let matching = search(request(vec![1])).unwrap();
         assert_eq!(matching.candidates.len(), 12);
@@ -970,6 +1000,8 @@ mod tests {
             global_pool: None,
             verify_pool: false,
             deep_search: true,
+            max_coord: default_max_coord(),
+            search_mode: SearchMode::default(),
         })
         .unwrap();
         assert!(!result.candidates.is_empty());
@@ -1025,10 +1057,35 @@ mod accuracy_tests {
     fn old_snapshots_default_to_all_quadrants_and_original_fov() {
         let q = request();
         assert_eq!((q.quadrants, q.fov, q.vanilla), (15, 95., false));
+        assert_eq!(q.max_coord, 12_000_000);
+        assert_eq!(q.search_mode, SearchMode::NormalWorld);
         assert_eq!(quadrant(Point { x: 0, z: 0 }), 8);
         assert_eq!(quadrant(Point { x: -1, z: 0 }), 4);
         assert_eq!(quadrant(Point { x: 0, z: -1 }), 2);
         assert_eq!(quadrant(Point { x: -1, z: -1 }), 1);
+    }
+
+    #[test]
+    fn full_world_limit_override_and_search_mode_deserialize() {
+        let q: SearchRequest = serde_json::from_str(
+            r#"{"seed":"0","version":"1.21.3","centerX":0,"centerZ":0,"radius":512,"primary":7,"nearby":null,"nearbyDistance":256,"maxCoord":30000000,"searchMode":"unstable_smp"}"#,
+        )
+        .unwrap();
+        assert_eq!(q.max_coord, 30_000_000);
+        assert_eq!(q.search_mode, SearchMode::UnstableSmp);
+        assert!(validate(&q).is_ok());
+    }
+
+    #[test]
+    fn normal_spawn_prior_is_bounded_and_uniform_mode_is_invariant() {
+        let near = global::mode_prior(SearchMode::NormalWorld, 0, 0);
+        let far = global::mode_prior(SearchMode::NormalWorld, 12_000_000, 0);
+        assert_eq!(near, 1.0);
+        assert!(far > 0.0 && far < near);
+        assert_eq!(
+            global::mode_prior(SearchMode::UnstableSmp, 0, 0),
+            global::mode_prior(SearchMode::UnstableSmp, 12_000_000, 0)
+        );
     }
 
     #[test]
@@ -1080,5 +1137,316 @@ mod accuracy_tests {
         q.version = "1.21.3".into();
         q.fov = 0.;
         assert!(validate(&q).is_err());
+    }
+
+    #[test]
+    fn screenshot_rules_accept_exact_200_block_radius() {
+        let mut q = request();
+        q.primary = -1;
+        q.biome_radius = Some(200);
+        q.clues = vec![(6, 5), (5, 5), (4, 5), (2, -5)];
+        assert!(validate(&q).is_ok());
+        q.biome_radius = Some(127);
+        assert!(validate(&q).is_err());
+    }
+
+    #[test]
+    fn fixture_metadata_and_four_pngs_are_present() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests_ss");
+        let fixture = std::fs::read_to_string(root.join("real_coordonates.txt")).unwrap();
+        let fields: std::collections::HashMap<_, _> = fixture
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .collect();
+        for (key, expected) in [
+            ("edition", "java"),
+            ("version", "1.21.3"),
+            ("seed", "6278007060276794354"),
+            ("quadrant", "++"),
+            ("approx_target_x", "3400"),
+            ("approx_target_z", "3300"),
+            ("tolerance_blocks", "150"),
+            ("required_biomes", "swamp,taiga,forest"),
+            ("excluded_biomes", "desert"),
+            ("biome_radius", "200"),
+        ] {
+            assert_eq!(fields[key], expected);
+        }
+        let mut screenshots: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "png"))
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        screenshots.sort();
+        assert_eq!(screenshots.len(), 4);
+        assert_eq!(
+            screenshots,
+            vec![
+                "2026-12-13_17.44.16.png",
+                "2026-12-13_17.44.38.png",
+                "2026-12-13_17.44.50.png",
+                "2026-12-13_17.45.39.png",
+            ]
+        );
+        let measurements: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("feature_measurements.json")).unwrap())
+                .unwrap();
+        let cached_names = measurements["images"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|image| image["name"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            cached_names,
+            screenshots.iter().map(String::as_str).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    #[ignore = "release benchmark; writes src-tauri/target/benchmark_results.json"]
+    fn fixture_global_search_benchmark_192_and_200() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests_ss");
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("feature_measurements.json")).unwrap())
+                .unwrap();
+        let fixture = std::fs::read_to_string(root.join("real_coordonates.txt")).unwrap();
+        let fields: std::collections::HashMap<_, _> = fixture
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .collect();
+        let seed = parse_seed(fields["seed"]).unwrap();
+        let version = parse_version(fields["version"]).unwrap();
+        let target = Point {
+            x: fields["approx_target_x"].parse().unwrap(),
+            z: fields["approx_target_z"].parse().unwrap(),
+        };
+        let tolerance = fields["tolerance_blocks"].parse::<f64>().unwrap();
+        let images = metadata["images"].as_array().unwrap();
+        assert_eq!(images.len(), 4);
+        let features = images
+            .iter()
+            .map(|image| serde_json::from_value(image["features"].clone()).unwrap())
+            .collect::<Vec<[f32; 6]>>();
+        let surfaces = images
+            .iter()
+            .map(|image| serde_json::from_value(image["surfaces"].clone()).unwrap())
+            .collect::<Vec<[f32; 4]>>();
+        let photo_profiles = images
+            .iter()
+            .map(|image| serde_json::from_value(image["profile"].clone()).unwrap())
+            .collect::<Vec<Vec<Option<f32>>>>();
+        let aspect = metadata["aspect"].as_f64().unwrap() as f32;
+        let make_request = |biome_radius, pool, verify_pool| SearchRequest {
+            seed: fields["seed"].into(),
+            version: fields["version"].into(),
+            center_x: 0,
+            center_z: 0,
+            radius: 8192,
+            features: features.clone(),
+            surfaces: surfaces.clone(),
+            clues: vec![(6, 5), (5, 5), (4, 5), (2, -5)],
+            biome_radius: Some(biome_radius),
+            primary: -1,
+            nearby: None,
+            nearby_distance: 256,
+            photo_biomes: vec![],
+            photo_relief: vec![],
+            photo_profiles: photo_profiles.clone(),
+            photo_coast: None,
+            deep_search: true,
+            quadrants: 8,
+            fov: metadata["verticalFov"].as_f64().unwrap() as f32,
+            aspects: vec![aspect; 4],
+            vanilla: false,
+            separation: None,
+            water_masks: vec![],
+            global_pool: Some(pool),
+            verify_pool,
+            max_coord: default_max_coord(),
+            search_mode: SearchMode::NormalWorld,
+        };
+        let mut results = Vec::new();
+        for biome_radius in [192, 200] {
+            let started = Instant::now();
+            let mut scanned = 0u64;
+            let mut sieve_survivors = 0u64;
+            let mut pool = Vec::new();
+            let mut first_retained_within_tolerance = None;
+            for index in 0..90 {
+                let ring = (index as f64).sqrt().floor() as i32;
+                let offset = index - ring * ring;
+                let (tile_x, tile_z) = if offset <= ring {
+                    (ring, offset)
+                } else {
+                    (2 * ring - offset, ring)
+                };
+                let center = Point {
+                    x: (tile_x * 16_384 + 8192).min(default_max_coord() as i32 - 1 - 8192),
+                    z: (tile_z * 16_384 + 8192).min(default_max_coord() as i32 - 1 - 8192),
+                };
+                let mut request = make_request(biome_radius, std::mem::take(&mut pool), false);
+                request.center_x = center.x;
+                request.center_z = center.z;
+                let tile = global::run(
+                    &request,
+                    seed,
+                    version,
+                    Point {
+                        x: center.x - request.radius,
+                        z: center.z - request.radius,
+                    },
+                )
+                .unwrap();
+                scanned += tile.biome_tested.unwrap_or_default();
+                sieve_survivors += tile.biome_passed.unwrap_or_default();
+                pool = tile.global_pool.unwrap_or_default();
+                if first_retained_within_tolerance.is_none()
+                    && pool.iter().any(|entry| {
+                        f64::from(entry.x - target.x).hypot(f64::from(entry.z - target.z))
+                            <= tolerance
+                    })
+                {
+                    first_retained_within_tolerance = Some(index + 1);
+                }
+            }
+            let scan_ms = started.elapsed().as_secs_f64() * 1000.;
+            let verify_started = Instant::now();
+            let verified = global::run(
+                &make_request(biome_radius, pool.clone(), true),
+                seed,
+                version,
+                Point { x: -8192, z: -8192 },
+            )
+            .unwrap();
+            let verify_ms = verify_started.elapsed().as_secs_f64() * 1000.;
+
+            let nearest = pool
+                .iter()
+                .map(|entry| {
+                    let dx = entry.x - target.x;
+                    let dz = entry.z - target.z;
+                    (f64::from(dx).hypot(f64::from(dz)), entry)
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            let mut independent_regions = Vec::<Point>::new();
+            for entry in &pool {
+                if independent_regions.iter().all(|region| {
+                    f64::from(region.x - entry.x).hypot(f64::from(region.z - entry.z)) > 256.
+                }) {
+                    independent_regions.push(Point {
+                        x: entry.x,
+                        z: entry.z,
+                    });
+                }
+            }
+            let ranked = verified
+                .candidates
+                .iter()
+                .enumerate()
+                .find_map(|(i, candidate)| {
+                    (f64::from(candidate.position.x - target.x)
+                        .hypot(f64::from(candidate.position.z - target.z))
+                        <= fields["tolerance_blocks"].parse::<f64>().unwrap())
+                    .then_some(i + 1)
+                });
+            let top = verified
+                .candidates
+                .iter()
+                .take(5)
+                .map(|candidate| {
+                    let mut value = serde_json::to_value(candidate).unwrap();
+                    let position = &candidate.position;
+                    let distance =
+                        f64::from(position.x - target.x).hypot(f64::from(position.z - target.z));
+                    value["errorDistance"] = serde_json::json!(distance);
+                    value
+                })
+                .collect::<Vec<_>>();
+            results.push(serde_json::json!({
+                "biomeRadius": biome_radius,
+                "tiles": 90,
+                "sampledPins": scanned,
+                "sieveSurvivors": sieve_survivors,
+                "retention": {"2048": null, "512": null, "100": null, "60": pool.len(), "25": null},
+                "nearestShortlistDistance": nearest.map(|v| v.0),
+                "independentRegions": independent_regions.len(),
+                "duplicatePinsWithin256": pool.len() - independent_regions.len(),
+                "duplicatePinsMerged": 0,
+                "firstRetainedWithinToleranceTile": first_retained_within_tolerance,
+                "firstQualifyingRank": ranked,
+                "hit64": pool.iter().any(|e| (f64::from(e.x-target.x).hypot(f64::from(e.z-target.z))) <= 64.),
+                "hit32": pool.iter().any(|e| (f64::from(e.x-target.x).hypot(f64::from(e.z-target.z))) <= 32.),
+                "firstQualifyingRankStatus": ranked.map_or("MISS", |_| "HIT"),
+                "top5": top,
+                "stage1AndPerTileRerankMs": scan_ms,
+                "finalPoseVerificationMs": verify_ms,
+                "stageTimingsMs": {
+                    "extraction": metadata["extraction"]["elapsedMs"],
+                    "stage1CoarseAndPerTileSieve": scan_ms,
+                    "stage2GlobalRerank": null,
+                    "stage3Pose": verify_ms
+                },
+                "fullQuadrant12mProjectionMs": (scan_ms / 90.) * 537_289. + verify_ms,
+                "fullQuadrantProjectionNote": "Extrapolates measured per-tile scan+sieve time; not a completed full scan."
+            }));
+        }
+        let feature_path = root.join("feature_measurements.json");
+        let feature_hash = std::process::Command::new("sha256sum")
+            .arg(&feature_path)
+            .output()
+            .unwrap();
+        let feature_hash = String::from_utf8(feature_hash.stdout)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_owned();
+        let cpu = std::fs::read_to_string("/proc/cpuinfo")
+            .unwrap_or_default()
+            .lines()
+            .find_map(|line| line.strip_prefix("model name\t: "))
+            .unwrap_or("unknown")
+            .to_owned();
+        let memory = std::fs::read_to_string("/proc/meminfo")
+            .unwrap_or_default()
+            .lines()
+            .find_map(|line| line.strip_prefix("MemTotal: "))
+            .map(str::trim)
+            .unwrap_or("unknown")
+            .to_owned();
+        let peak_rss = std::fs::read_to_string("/proc/self/status")
+            .unwrap_or_default()
+            .lines()
+            .find_map(|line| line.strip_prefix("VmHWM:").map(str::trim))
+            .unwrap_or("unknown")
+            .to_owned();
+        let artifact = serde_json::json!({
+            "command": "CARGO_BUILD_JOBS=1 CARGO_PROFILE_RELEASE_OPT_LEVEL=1 CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test --release fixture_global_search_benchmark_192_and_200 -- --ignored --nocapture",
+            "releaseBuildProfileOverrides": {
+                "optLevel": 1,
+                "lto": false,
+                "codegenUnits": 16,
+                "note": "Applied to stay within this runner's GTK compilation memory limit; timing is not a stock release-profile result."
+            },
+            "fixtureMode": "measurement_replay_of_live_local_ai_pixel_extraction",
+            "hardware": {
+                "cpu": cpu,
+                "logicalProcessors": std::thread::available_parallelism().map_or(1, usize::from),
+                "memory": memory,
+                "peakRss": peak_rss
+            },
+            "pngSha256": images.iter().map(|image| image["sha256"].clone()).collect::<Vec<_>>(),
+            "featureMeasurementsSha256": feature_hash,
+            "extractionMs": metadata["extraction"]["elapsedMs"],
+            "runs": results,
+            "implementedRetentionStages": [60],
+            "unimplementedRequestedRetentionStages": [2048, 512, 100, 25],
+            "baselineComparison": "Not available: this checkout has no separate pre-shortlist baseline implementation."
+        });
+        let destination =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/benchmark_results.json");
+        std::fs::write(destination, serde_json::to_vec_pretty(&artifact).unwrap()).unwrap();
     }
 }

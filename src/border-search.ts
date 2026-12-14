@@ -1,10 +1,12 @@
 import type { SearchRequest, SearchResult } from "./area-search";
 
 export const BORDER = 29_999_984;
+export const DEFAULT_MAX_COORD = 12_000_000;
+const MAX_COORD = 30_000_000;
 const RADIUS = 8192;
 const WIDTH = 2 * RADIUS;
-const SIDE = Math.ceil(BORDER / WIDTH);
 const KEY = "area-border-v1";
+const CHECKPOINT_VERSION = 2;
 
 function quadrants(mask: number) {
   const bits = [8, 2, 1, 4].filter(bit => mask & bit);
@@ -12,15 +14,22 @@ function quadrants(mask: number) {
   return bits;
 }
 
-export function tileCount(mask: number) {
-  return SIDE ** 2 * quadrants(mask).length;
+function sideFor(maxCoord: number) {
+  if (!Number.isInteger(maxCoord) || maxCoord < RADIUS * 2 || maxCoord > MAX_COORD)
+    throw new RangeError("Invalid world-scan limit");
+  return Math.ceil(maxCoord / WIDTH);
+}
+
+export function tileCount(mask: number, maxCoord = BORDER) {
+  return sideFor(maxCoord) ** 2 * quadrants(mask).length;
 }
 
 // Ring r adds 2r+1 squares per quadrant. Derive a tile directly from the
 // checkpoint, without allocating a route or replaying earlier rings.
-export function tileAt(mask: number, index: number) {
+export function tileAt(mask: number, index: number, maxCoord = BORDER) {
   const bits = quadrants(mask);
-  if (!Number.isInteger(index) || index < 0 || index >= tileCount(mask))
+  sideFor(maxCoord);
+  if (!Number.isInteger(index) || index < 0 || index >= tileCount(mask, maxCoord))
     throw new RangeError("Invalid tile index");
   const bit = bits[index % bits.length];
   const n = Math.floor(index / bits.length);
@@ -30,10 +39,42 @@ export function tileAt(mask: number, index: number) {
   const z = offset <= ring ? offset : ring;
   // The final tile overlaps the preceding one to keep all pins inside the border.
   const center = (i: number, positive: number) => positive
-    ? Math.min(i * WIDTH + RADIUS, BORDER - 1 - RADIUS)
-    : Math.max(-i * WIDTH - RADIUS, -BORDER + RADIUS);
+    ? Math.min(i * WIDTH + RADIUS, maxCoord - 1 - RADIUS)
+    : Math.max(-i * WIDTH - RADIUS, -maxCoord + RADIUS);
   return { centerX: center(x, bit & 10), centerZ: center(z, bit & 12),
     radius: RADIUS, quadrants: bit };
+}
+
+function corridorPriority(mask: number, index: number, maxCoord: number) {
+  const bits = quadrants(mask);
+  const n = Math.floor(index / bits.length);
+  const ring = Math.floor(Math.sqrt(n));
+  const offset = n - ring ** 2;
+  const x = offset <= ring ? ring : 2 * ring - offset;
+  const z = offset <= ring ? offset : ring;
+  const limit = maxCoord - 1 - RADIUS;
+  const wx = Math.min(x * WIDTH + RADIUS, limit);
+  const wz = Math.min(z * WIDTH + RADIUS, limit);
+  const ax = Math.abs(wx), az = Math.abs(wz);
+  const axis = ax <= 32_768 || az <= 32_768;
+  const diagonal = Math.abs(ax - az) <= 32_768;
+  return axis || diagonal ? 0 : 1;
+}
+
+export function tileOrder(mask: number, maxCoord: number, mode: "normal_world" | "unstable_smp") {
+  const total = tileCount(mask, maxCoord);
+  const order = new Uint32Array(total);
+  if (mode === "normal_world") {
+    for (let index = 0; index < total; index++) order[index] = index;
+    return order;
+  }
+  let cursor = 0;
+  for (const priority of [0, 1]) {
+    for (let index = 0; index < total; index++) {
+      if (corridorPriority(mask, index, maxCoord) === priority) order[cursor++] = index;
+    }
+  }
+  return order;
 }
 
 type Pin = SearchResult["candidates"][number];
@@ -65,12 +106,17 @@ export async function scanBorder(request: SearchRequest,
   search: (tile: SearchRequest) => Promise<SearchResult>,
   active: () => boolean, paused: () => boolean, update: (message: string, verifying?:boolean) => void) {
   const mask = request.quadrants ?? 15;
-  const total = tileCount(mask);
+  const maxCoord = request.maxCoord ?? DEFAULT_MAX_COORD;
+  const mode = request.searchMode ?? "normal_world";
+  const order = tileOrder(mask, maxCoord, mode);
+  const total = order.length;
   const pooled = request.primary === -1 && request.deepSearch;
   const signature = JSON.stringify(request);
   const started = performance.now();
   const raw = localStorage.getItem(KEY);
   const saved = raw ? JSON.parse(raw) : null;
+  if (saved && saved.version !== CHECKPOINT_VERSION)
+    throw new Error("This scan checkpoint uses an incompatible format. Clear saved scan progress to start again.");
   let result: SearchResult | undefined = saved?.signature === signature ? saved.result : undefined;
   let done = result?.tilesDone ?? 0;
   const initial = done;
@@ -79,14 +125,14 @@ export async function scanBorder(request: SearchRequest,
   if (pooled && result && !result.globalPool)
     throw new Error("This checkpoint predates global verification. Clear it to start a new pool.");
   while (active() && done < total && !paused()) {
-    const tile = tileAt(mask, done);
-    const reach = Math.min(BORDER, WIDTH * Math.floor(Math.sqrt(done / quadrants(mask).length)));
+    const tile = tileAt(mask, order[done], maxCoord);
+    const reach = Math.min(maxCoord, WIDTH * Math.floor(Math.sqrt(done / quadrants(mask).length)));
     const best = result?.candidates[0]?.position;
     const speed = done > initial
       ? ` · ${((done-initial)*60000/(performance.now()-started)).toFixed(1)} tiles/min` : "";
     const filter = result?.biomeTested != null
       ? ` · ${result.biomePassed?.toLocaleString()} of ${result.biomeTested.toLocaleString()} locations passed biome rules` : "";
-    update(`${done.toLocaleString()} of ${total.toLocaleString()} tiles sampled${speed}${filter}${pooled ? ` · ${result?.globalPool?.length ?? 0}/60 finalists` : ""} · completed rings to ${reach.toLocaleString()} blocks · scanning X ${tile.centerX}, Z ${tile.centerZ}`
+    update(`${done.toLocaleString()} of ${total.toLocaleString()} tiles sampled${speed}${filter}${pooled ? ` · ${result?.globalPool?.length ?? 0}/60 finalists` : ""} · ${mode === "normal_world" ? `completed rings to ${reach.toLocaleString()} blocks` : "uniform corridor-first traversal"} · scanning X ${tile.centerX}, Z ${tile.centerZ}`
       + (best ? ` · best so far X ${best.x}, Z ${best.z}` : ""));
     let part: SearchResult;
     try {
@@ -106,7 +152,7 @@ export async function scanBorder(request: SearchRequest,
       biomePassed: part.biomePassed == null ? undefined : (result?.biomePassed ?? 0) + part.biomePassed,
       tilesDone: done, tilesTotal: total };
     try {
-      localStorage.setItem(KEY, JSON.stringify({signature, result}));
+      localStorage.setItem(KEY, JSON.stringify({version:CHECKPOINT_VERSION, signature, result}));
     } catch {
       throw new Error("Cannot write the checkpoint. Free local storage and resume from the last saved tile.");
     }

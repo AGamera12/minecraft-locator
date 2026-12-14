@@ -1,4 +1,3 @@
-import { BORDER } from "./border-search";
 import { usableProfile } from "./photo-relief";
 import { invoke } from "@tauri-apps/api/core";
 import { setupBiomeMap } from "./biome-map";
@@ -22,6 +21,7 @@ export const biomes = [
 ] as const;
 
 type PoolEntry = {x:number; z:number; quality:number};
+export type SearchMode = "normal_world" | "unstable_smp";
 interface Candidate {
   signals?: {biome:number; water:number|null; skyline:number; joint:number; source:string; anchor:MapPoint};
   position: MapPoint;
@@ -78,6 +78,8 @@ export interface SearchRequest {
   biomeRadius?: number;
   photoProfiles?: (number | null)[][];
   photoCoast?: "mostly_land" | "water_surrounds";
+  maxCoord?: number;
+  searchMode?: SearchMode;
 }
 
 export const searchBiomes = (request: SearchRequest) =>
@@ -114,7 +116,7 @@ export function setupAreaSearch(form: HTMLFormElement, world: HTMLFormElement) {
 
   const radius = form.elements.namedItem("radius") as HTMLSelectElement;
   function syncRange() {
-    const worldScan = Number(radius.value) === BORDER;
+    const worldScan = Number(radius.value) >= 12_000_000;
     for (const name of ["center-x","center-z"]) {
       const field = form.elements.namedItem(name) as HTMLInputElement;
       field.disabled = worldScan;
@@ -135,6 +137,8 @@ export function setupAreaSearch(form: HTMLFormElement, world: HTMLFormElement) {
       centerX: Number(fields.get("center-x")),
       centerZ: Number(fields.get("center-z")),
       radius: Number(fields.get("radius")),
+      maxCoord: Number(fields.get("radius")) >= 12_000_000 ? Number(fields.get("radius")) : 12_000_000,
+      searchMode: String(fields.get("search-mode") ?? "normal_world") as SearchMode,
       primary: Number(primary.value),
       nearby: nearby.value === "" ? null : Number(nearby.value),
       nearbyDistance: Number(fields.get("nearby-distance")),
@@ -151,7 +155,9 @@ export function setupAreaSearch(form: HTMLFormElement, world: HTMLFormElement) {
     set(form, "primary", request.primary===-1 ? 7 : request.primary);
     set(form, "nearby", request.nearby ?? "");
     set(form, "nearby-distance", request.nearbyDistance);
-    set(form, "biome-radius", request.biomeRadius ?? (request.clues?.length ? 0 : 192));
+    set(form, "biome-radius", request.biomeRadius ?? 192);
+    (form.elements.namedItem("biome-ranking-only") as HTMLInputElement).checked =
+      request.biomeRadius == null && !!request.clues?.length;
     set(form, "photo-coast", request.photoCoast ?? "");
     set(form, "photo-depth", request.vanilla ? "vanilla" : request.deepSearch ? "deep" : "quick");
     set(form, "area-fov", request.fov ?? 95);
@@ -162,6 +168,7 @@ export function setupAreaSearch(form: HTMLFormElement, world: HTMLFormElement) {
     set(form, "center-x", request.centerX);
     set(form, "center-z", request.centerZ);
     set(form, "radius", request.radius);
+    set(form, "search-mode", request.searchMode ?? "normal_world");
     syncRange();
   }
 
