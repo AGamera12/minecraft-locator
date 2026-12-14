@@ -29,7 +29,7 @@ pub(super) fn proposals(
             .map(|(_, w)| (*w).max(0) as f32)
             .sum::<f32>();
     let mut out = vec![];
-    let radius = 192 / step;
+    let radius = req.biome_radius.unwrap_or(192) / step;
     let margin = (side - 1) / 2 - req.radius / step;
     let filter = req
         .biome_radius
