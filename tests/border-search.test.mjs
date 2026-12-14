@@ -74,7 +74,7 @@ test("world scan defaults to 12M, permits 30M, and prioritizes SMP corridors",()
 });
 
 test("origin-centered presets cover their selected distance with appropriately sized tiles",()=>{
-  for(const distance of [4096,8192,16384,32768,65536,131072,1_000_000,2_000_000,3_000_000,12_000_000,30_000_000]){
+  for(const distance of [4096,8192,16384,32768,65536,131072,250_000,500_000,750_000,1_000_000,2_000_000,3_000_000,4_000_000,5_000_000,7_000_000,10_000_000,12_000_000,15_000_000,20_000_000,25_000_000,30_000_000]){
     assert.equal(tileCount(8,distance),Math.ceil(distance/Math.min(16384,distance))**2);
     const tile=tileAt(8,0,distance);
     assert.equal(tile.radius,Math.min(8192,distance/2));
@@ -87,7 +87,7 @@ test("origin-centered presets cover their selected distance with appropriately s
 test("world scan forwards numeric distance limits to the ring search",async()=>{
   const data=new Map();
   globalThis.localStorage={getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)};
-  for(const distance of [1_000_000,2_000_000,3_000_000,12_000_000,30_000_000]){
+  for(const distance of [250_000,500_000,750_000,1_000_000,2_000_000,3_000_000,4_000_000,5_000_000,7_000_000,10_000_000,12_000_000,15_000_000,20_000_000,25_000_000,30_000_000]){
     data.clear();
     let paused=false;
     let scanned;
