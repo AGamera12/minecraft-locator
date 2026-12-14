@@ -18,6 +18,23 @@ pub(super) struct Entry {
     pub(super) z: i32,
 }
 
+pub(super) struct RunTrace {
+    pub target: Point,
+    pub tolerance: i32,
+    pub proposals: Vec<scene::ProposalTrace>,
+    pub entries: Vec<Entry>,
+    pub score_components: Vec<ProposalScore>,
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) struct ProposalScore {
+    pub entry: Entry,
+    pub biome_compactness: f32,
+    pub scene_match: f32,
+    pub mode_prior: f32,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Signals {
@@ -44,7 +61,7 @@ pub(super) struct Signals {
 
 // The least promising entry is always at the root. The same 60 records
 // travel with the checkpoint, including when a tile straddles the last ring.
-fn offer(heap: &mut BinaryHeap<Reverse<Entry>>, entry: Entry) {
+pub(super) fn offer(heap: &mut BinaryHeap<Reverse<Entry>>, entry: Entry) {
     if heap.len() == LIMIT && heap.peek().unwrap().0 >= entry {
         return;
     }
@@ -87,6 +104,27 @@ pub(super) fn run(
     seed: i64,
     version: i32,
     origin: Point,
+) -> Result<SearchResult, String> {
+    run_inner(req, seed, version, origin, None)
+}
+
+#[cfg(test)]
+pub(super) fn run_with_trace(
+    req: &SearchRequest,
+    seed: i64,
+    version: i32,
+    origin: Point,
+    trace: &mut RunTrace,
+) -> Result<SearchResult, String> {
+    run_inner(req, seed, version, origin, Some(trace))
+}
+
+fn run_inner(
+    req: &SearchRequest,
+    seed: i64,
+    version: i32,
+    origin: Point,
+    mut trace: Option<&mut RunTrace>,
 ) -> Result<SearchResult, String> {
     let input = req.global_pool.as_ref().unwrap();
     if input.len() > LIMIT
@@ -137,7 +175,22 @@ pub(super) fn run(
     };
     let (grid, h) = parallel::landscape(seed, version, start, step, n)?;
     let mut tested = 0;
-    let proposals = scene::proposals(&mut tested, req, &grid, &h, n, start, step)?;
+    let proposals = if let Some(trace) = trace.as_deref_mut() {
+        scene::proposals_with_trace(
+            &mut tested,
+            req,
+            &grid,
+            &h,
+            n,
+            start,
+            step,
+            trace.target,
+            trace.tolerance,
+            &mut trace.proposals,
+        )?
+    } else {
+        scene::proposals(&mut tested, req, &grid, &h, n, start, step)?
+    };
     let required: Vec<_> = req
         .clues
         .iter()
@@ -151,9 +204,9 @@ pub(super) fn run(
         offer(&mut heap, e);
     }
     for (p, _, loss) in proposals {
-        let scene = (1. - loss as f32 / 10000.).clamp(0., 1.);
-        let score = if required.len() >= 2 {
-            let tight = compactness(
+        let scene_match = (1. - loss as f32 / 10000.).clamp(0., 1.);
+        let biome_compactness = if required.len() >= 2 {
+            compactness(
                 &grid,
                 n,
                 (p.x - start.x) / step,
@@ -161,20 +214,32 @@ pub(super) fn run(
                 step,
                 r,
                 &required,
-            );
-            0.8 * tight + 0.2 * scene
+            )
         } else {
-            scene
+            0.
         };
-        let score = 0.95 * score + 0.05 * mode_prior(req.search_mode, p.x, p.z);
-        offer(
-            &mut heap,
-            Entry {
-                quality: (score * 1_000_000.).round() as i32,
-                x: p.x,
-                z: p.z,
-            },
-        );
+        let pre_prior_score = if required.len() >= 2 {
+            0.8 * biome_compactness + 0.2 * scene_match
+        } else {
+            scene_match
+        };
+        let prior = mode_prior(req.search_mode, p.x, p.z);
+        let score = 0.95 * pre_prior_score + 0.05 * prior;
+        let entry = Entry {
+            quality: (score * 1_000_000.).round() as i32,
+            x: p.x,
+            z: p.z,
+        };
+        if let Some(trace) = trace.as_deref_mut() {
+            trace.entries.push(entry);
+            trace.score_components.push(ProposalScore {
+                entry,
+                biome_compactness,
+                scene_match,
+                mode_prior: prior,
+            });
+        }
+        offer(&mut heap, entry);
     }
     result.global_pool = Some(heap.into_sorted_vec().into_iter().map(|e| e.0).collect());
     Ok(result)
@@ -281,7 +346,7 @@ struct Hypothesis {
     peaks: Vec<(f32, f32)>,
 }
 
-fn skyline_confidence(req: &SearchRequest, view: usize) -> f32 {
+pub(super) fn skyline_confidence(req: &SearchRequest, view: usize) -> f32 {
     let profile = &req.photo_profiles[view];
     let coverage = profile.iter().flatten().count() as f32 / profile.len().max(1) as f32;
     req.scene_features
@@ -388,7 +453,8 @@ pub(super) fn combined_score(
         / weights.iter().sum::<f32>().max(0.001)
 }
 
-fn shape(obs: &[Option<f32>], curve: &[Option<f32>]) -> f32 {
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn shape(obs: &[Option<f32>], curve: &[Option<f32>]) -> f32 {
     let mut slopes = 0.;
     let mut n = 0;
     let mut peak = 0.;
