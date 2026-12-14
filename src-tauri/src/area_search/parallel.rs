@@ -67,6 +67,7 @@ type Fit = (f32, Vec<pose::Pose>, Vec<Vec<Option<f32>>>);
 pub(super) struct Evaluation {
     pub relief: f32,
     pub fit: Option<Fit>,
+    pub heights: Option<Vec<f32>>,
 }
 
 // Keep each engine's mutable horizon cache private and return results in input
@@ -113,7 +114,11 @@ pub(super) fn evaluate(
                     } else {
                         0.
                     };
-                    results.push(Evaluation { relief, fit });
+                    results.push(Evaluation {
+                        relief,
+                        fit,
+                        heights: (step == 4).then(|| h.clone()),
+                    });
                 }
                 Ok(results)
             }));

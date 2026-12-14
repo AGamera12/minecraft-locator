@@ -145,10 +145,12 @@ pub struct SearchRequest {
     debug_mode: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(default)]
 pub struct SceneFeatures {
     horizon_y: f32,
+    horizon_confidence: f32,
     sky_fraction: f32,
     terrain_fraction: f32,
     theta_img: f32,
@@ -157,12 +159,15 @@ pub struct SceneFeatures {
     relief_undulating: f32,
     relief_steep: f32,
     elevation_contrast: f32,
+    relief_confidence: f32,
     cliff_ridge: f32,
     valley_basin: f32,
     water_visible: f32,
     water_confidence: f32,
+    water_observability: f32,
     shoreline_confidence: f32,
     build_mask_confidence: f32,
+    surface_confidence: f32,
     foliage_swamp: f32,
     foliage_forest: f32,
     foliage_taiga: f32,
@@ -173,6 +178,46 @@ pub struct SceneFeatures {
     surface_stone: f32,
     surface_snow: f32,
     surface_water: f32,
+}
+
+impl SceneFeatures {
+    fn is_valid(&self) -> bool {
+        let normalized = [
+            self.horizon_y,
+            self.horizon_confidence,
+            self.sky_fraction,
+            self.terrain_fraction,
+            self.camera_height,
+            self.relief_flat,
+            self.relief_undulating,
+            self.relief_steep,
+            self.elevation_contrast,
+            self.relief_confidence,
+            self.cliff_ridge,
+            self.valley_basin,
+            self.water_visible,
+            self.water_confidence,
+            self.water_observability,
+            self.shoreline_confidence,
+            self.build_mask_confidence,
+            self.surface_confidence,
+            self.foliage_swamp,
+            self.foliage_forest,
+            self.foliage_taiga,
+            self.surface_grass,
+            self.surface_mud,
+            self.surface_sand,
+            self.surface_gravel,
+            self.surface_stone,
+            self.surface_snow,
+            self.surface_water,
+        ];
+        normalized
+            .iter()
+            .all(|value| value.is_finite() && (0.0..=1.0).contains(value))
+            && self.theta_img.is_finite()
+            && self.theta_img.abs() <= std::f32::consts::FRAC_PI_2
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -319,8 +364,10 @@ fn validate(request: &SearchRequest) -> Result<(i64, i32, Point), String> {
     if request.debug_mode && request.top_k != 60 {
         return Err("Debug mode requires Top 60 ranking.".into());
     }
-    if request.scene_features.len() > 10 {
-        return Err("Supply scene features for at most ten screenshots.".into());
+    if request.scene_features.len() > 8
+        || request.scene_features.iter().any(|scene| !scene.is_valid())
+    {
+        return Err("Supply valid scene features for at most ten screenshots.".into());
     }
     if !(1..=15).contains(&request.quadrants) {
         return Err("Select one or more quadrants in the search square.".into());
@@ -451,6 +498,12 @@ fn search(request: SearchRequest) -> Result<SearchResult, String> {
             .any(|&(id, w)| !(0..256).contains(&id) || !(-5..=5).contains(&w))
         || request.photo_profiles.len() > 8
         || request.photo_relief.len() > 8
+        || request.scene_features.len() > 8
+        || request.water_masks.len() > 8
+        || request
+            .water_masks
+            .iter()
+            .any(|mask| mask.len() != 384 || mask.iter().any(|value| !(-1..=1).contains(value)))
         || request
             .photo_profiles
             .iter()
@@ -661,6 +714,11 @@ fn search(request: SearchRequest) -> Result<SearchResult, String> {
         let deadline = Instant::now() + Duration::from_secs(9 * 60 + 30);
         let target = request.photo_relief.iter().copied().sum::<f32>()
             / request.photo_relief.len().max(1) as f32;
+        let relief_observed = !request.photo_relief.is_empty()
+            || request
+                .scene_features
+                .iter()
+                .any(|scene| scene.relief_confidence > 0.);
         let mut ranked = Vec::with_capacity(candidates.len());
         if request.vanilla && !pose::Engine::new(&request, 16).usable() {
             return Err("Vanilla search needs a readable skyline with 16 segments.".into());
@@ -672,7 +730,11 @@ fn search(request: SearchRequest) -> Result<SearchResult, String> {
             let p = candidate.position;
             let skyline = evaluation.fit;
             let relief = evaluation.relief;
-            let difference = (target - relief).abs();
+            let difference = if relief_observed {
+                (target - relief).abs()
+            } else {
+                0.
+            };
             candidate.terrain_fit = Some(
                 if difference < 0.14 {
                     "Similar relief"
@@ -683,12 +745,11 @@ fn search(request: SearchRequest) -> Result<SearchResult, String> {
                 }
                 .into(),
             );
-            let mut rank = if let Some(skyline) = skyline {
-                let (skyline, poses, previews) = skyline;
-                if !request.deep_search {
-                    candidate.poses = poses;
-                    candidate.skyline_previews = previews;
-                }
+            let mut skyline_score = 0.5;
+            let mut rank = if let Some((skyline, poses, previews)) = skyline {
+                skyline_score = 1. / (1. + (skyline.to_degrees() / 3.).powi(2));
+                candidate.poses = poses;
+                candidate.skyline_previews = previews;
                 candidate.terrain_fit = Some(
                     if skyline < 0.04 {
                         "Similar skyline"
@@ -734,6 +795,82 @@ fn search(request: SearchRequest) -> Result<SearchResult, String> {
                     rank += candidate.climate_loss * 0.025;
                 }
             }
+            let biome_score = (1. - candidate.climate_loss).clamp(0., 1.);
+            let relief_score = if relief_observed {
+                global::gaussian_similarity(relief, target, 0.24)
+            } else {
+                0.5
+            };
+            let vegetation_score = if candidate.poses.is_empty() {
+                0.5
+            } else {
+                let detail = scene::detail_costs(
+                    &request,
+                    &candidate.poses,
+                    &samples,
+                    sample_size,
+                    sample_origin,
+                    step,
+                );
+                (1. - ((detail.vegetation + detail.surface) / 0.024).clamp(0., 1.)).clamp(0., 1.)
+            };
+            let multi_view_confidence = if candidate.poses.len() > 1 { 1. } else { 0. };
+            let viewpoint_score = global::viewpoint_coherence(&candidate.poses, request.separation);
+            let consistency_score = if multi_view_confidence > 0. {
+                (1. - scene::joint(&candidate.poses)).clamp(0., 1.)
+            } else {
+                0.5
+            };
+            let relief_confidence = if request.scene_features.is_empty() {
+                if relief_observed { 1. } else { 0. }
+            } else {
+                request
+                    .scene_features
+                    .iter()
+                    .map(|scene| scene.relief_confidence)
+                    .sum::<f32>()
+                    / request.scene_features.len() as f32
+            };
+            let vegetation_confidence = if request.scene_features.is_empty() {
+                if request.features.is_empty() { 0. } else { 1. }
+            } else {
+                request
+                    .scene_features
+                    .iter()
+                    .map(|scene| scene.surface_confidence)
+                    .sum::<f32>()
+                    / request.scene_features.len() as f32
+            };
+            let total_score = global::combined_score(
+                biome_score,
+                relief_score,
+                0.5,
+                vegetation_score,
+                skyline_score,
+                viewpoint_score,
+                consistency_score,
+                relief_confidence,
+                0.,
+                vegetation_confidence,
+                multi_view_confidence,
+            );
+            candidate.signals = Some(global::Signals {
+                biome: biome_score,
+                water: None,
+                skyline: skyline_score,
+                joint: viewpoint_score,
+                relief_confidence,
+                waterline_confidence: 0.,
+                surface_confidence: vegetation_confidence,
+                multi_view_confidence,
+                relief_elevation_score: relief_score,
+                waterline_shore_score: 0.5,
+                surface_vegetation_score: vegetation_score,
+                multi_clip_consistency_score: consistency_score,
+                total_score,
+                source: "Post-biome scene detail rerank".into(),
+                anchor: candidate.position,
+            });
             ranked.push((rank, candidate));
         }
         ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -779,19 +916,22 @@ fn search(request: SearchRequest) -> Result<SearchResult, String> {
                 x: p.x.div_euclid(4) * 4,
                 z: p.z.div_euclid(4) * 4,
             };
-            let fit = if request.vanilla {
+            let (fit, terrain_heights) = if request.vanilla {
                 if worker.is_none() {
                     worker = Some(vanilla::Vanilla::launch(seed)?);
                 }
                 let height = worker.as_mut().unwrap().sample(grid_center)?;
-                engine.search(&height, grid_center, &request)
+                (engine.search(&height, grid_center, &request), Some(height))
             } else {
                 let Some(evaluation) = fits.next() else {
                     break;
                 };
-                evaluation.fit
+                (evaluation.fit, evaluation.heights)
             };
             if let Some((error, poses, preview)) = fit {
+                let waterline = terrain_heights.as_deref().and_then(|heights| {
+                    global::waterline_match(&request, grid_center, &poses, heights, &engine)
+                });
                 let coast = if let Some(clue) = request.photo_coast {
                     coast_error(
                         &sample_biomes(
@@ -811,16 +951,23 @@ fn search(request: SearchRequest) -> Result<SearchResult, String> {
                 };
                 *rank = error
                     + 0.03 * coast
+                    + waterline.map_or(0., |(score, confidence)| {
+                        2f32.to_radians() * (1. - score) * confidence
+                    })
                     + if automatic {
+                        let detail = scene::detail_costs(
+                            &request,
+                            &poses,
+                            &samples,
+                            sample_size,
+                            sample_origin,
+                            step,
+                        );
                         scene::joint(&poses)
-                            + scene::sectors(
-                                &request,
-                                &poses,
-                                &samples,
-                                sample_size,
-                                sample_origin,
-                                step,
-                            )
+                            + detail.vegetation
+                            + detail.surface
+                            + detail.water
+                                * (1. - waterline.map_or(0., |(_, confidence)| confidence))
                             + 0.12 * *rank
                             + candidate.climate_loss * 0.025
                     } else {
@@ -828,6 +975,49 @@ fn search(request: SearchRequest) -> Result<SearchResult, String> {
                     };
                 candidate.poses = poses;
                 candidate.skyline_previews = preview;
+                let signal = candidate.signals.get_or_insert(global::Signals {
+                    biome: 0.5,
+                    water: None,
+                    skyline: 0.5,
+                    joint: 0.5,
+                    relief_confidence: 0.,
+                    waterline_confidence: 0.,
+                    surface_confidence: 0.,
+                    multi_view_confidence: 0.,
+                    relief_elevation_score: 0.5,
+                    waterline_shore_score: 0.5,
+                    surface_vegetation_score: 0.5,
+                    multi_clip_consistency_score: 0.5,
+                    total_score: 0.5,
+                    source: "Post-biome scene detail rerank".into(),
+                    anchor: candidate.position,
+                });
+                signal.skyline = 1. / (1. + (error.to_degrees() / 3.).powi(2));
+                signal.joint = global::viewpoint_coherence(&candidate.poses, request.separation);
+                signal.multi_clip_consistency_score = if candidate.poses.len() > 1 {
+                    (1. - scene::joint(&candidate.poses)).clamp(0., 1.)
+                } else {
+                    0.5
+                };
+                if let Some((water_score, confidence)) = waterline {
+                    signal.water = Some(water_score);
+                    signal.waterline_shore_score = water_score;
+                    signal.waterline_confidence = confidence;
+                }
+                signal.multi_view_confidence = if candidate.poses.len() > 1 { 1. } else { 0. };
+                signal.total_score = global::combined_score(
+                    signal.biome,
+                    signal.relief_elevation_score,
+                    signal.waterline_shore_score,
+                    signal.surface_vegetation_score,
+                    signal.skyline,
+                    signal.joint,
+                    signal.multi_clip_consistency_score,
+                    signal.relief_confidence,
+                    signal.waterline_confidence,
+                    signal.surface_confidence,
+                    signal.multi_view_confidence,
+                );
                 candidate.terrain_fit = Some(format!(
                     "{} · {:.2}° skyline error · {:.2}° combined",
                     if request.vanilla {
@@ -856,44 +1046,21 @@ fn search(request: SearchRequest) -> Result<SearchResult, String> {
         candidates = Vec::new();
         for (score, mut candidate) in ranked {
             candidate.rank_score = Some(score);
-            let biome = (1. - candidate.climate_loss).clamp(0., 1.);
-            let relief = request
-                .scene_features
-                .iter()
-                .map(|scene| scene.elevation_contrast)
-                .sum::<f32>()
-                / request.scene_features.len().max(1) as f32;
-            let water = request
-                .scene_features
-                .iter()
-                .map(|scene| scene.water_confidence)
-                .sum::<f32>()
-                / request.scene_features.len().max(1) as f32;
-            let vegetation = request
-                .scene_features
-                .iter()
-                .map(|scene| scene.foliage_swamp + scene.foliage_forest + scene.foliage_taiga)
-                .sum::<f32>()
-                / (3. * request.scene_features.len().max(1) as f32);
-            let consistency = if candidate.poses.len() > 1 {
-                scene::joint(&candidate.poses).clamp(0., 1.)
-            } else {
-                1.
-            };
-            let total = (1. - score).clamp(0., 1.);
-            candidate.signals = Some(global::Signals {
-                biome,
-                water: (!request.scene_features.is_empty()).then_some(water),
-                skyline: candidate.rank_score.map_or(0., |v| 1. - v).clamp(0., 1.),
-                joint: consistency,
-                relief_elevation_score: relief,
-                waterline_shore_score: water,
-                surface_vegetation_score: vegetation,
-                multi_clip_consistency_score: consistency,
-                total_score: total,
-                source: "Post-biome scene detail rerank".into(),
-                anchor: candidate.position,
-            });
+            if let Some(signal) = candidate.signals.as_mut() {
+                signal.total_score = global::combined_score(
+                    signal.biome,
+                    signal.relief_elevation_score,
+                    signal.waterline_shore_score,
+                    signal.surface_vegetation_score,
+                    signal.skyline,
+                    signal.joint,
+                    signal.multi_clip_consistency_score,
+                    signal.relief_confidence,
+                    signal.waterline_confidence,
+                    signal.surface_confidence,
+                    signal.multi_view_confidence,
+                );
+            }
             if visual
                 && candidates.iter().any(|other: &Candidate| {
                     distance_sq(other.position, candidate.position)
@@ -1157,6 +1324,8 @@ mod accuracy_tests {
         assert_eq!((q.quadrants, q.fov, q.vanilla), (15, 95., false));
         assert_eq!(q.max_coord, 12_000_000);
         assert_eq!(q.search_mode, SearchMode::NormalWorld);
+        assert_eq!(q.top_k, 10);
+        assert!(q.scene_features.is_empty());
         assert_eq!(quadrant(Point { x: 0, z: 0 }), 8);
         assert_eq!(quadrant(Point { x: -1, z: 0 }), 4);
         assert_eq!(quadrant(Point { x: 0, z: -1 }), 2);
@@ -1300,6 +1469,11 @@ mod accuracy_tests {
             cached_names,
             screenshots.iter().map(String::as_str).collect::<Vec<_>>()
         );
+        for image in measurements["images"].as_array().unwrap() {
+            assert!(image["sceneFeatures"].is_object());
+            assert_eq!(image["waterMask"].as_array().unwrap().len(), 384);
+            assert!(image["relief"].as_f64().is_some());
+        }
     }
 
     #[test]
@@ -1335,6 +1509,14 @@ mod accuracy_tests {
             .iter()
             .map(|image| serde_json::from_value(image["profile"].clone()).unwrap())
             .collect::<Vec<Vec<Option<f32>>>>();
+        let scene_features = images
+            .iter()
+            .map(|image| serde_json::from_value(image["sceneFeatures"].clone()).unwrap())
+            .collect::<Vec<SceneFeatures>>();
+        let water_masks = images
+            .iter()
+            .map(|image| serde_json::from_value(image["waterMask"].clone()).unwrap())
+            .collect::<Vec<Vec<i8>>>();
         let aspect = metadata["aspect"].as_f64().unwrap() as f32;
         let make_request = |biome_radius, pool, verify_pool| SearchRequest {
             seed: fields["seed"].into(),
@@ -1359,12 +1541,12 @@ mod accuracy_tests {
             aspects: vec![aspect; 4],
             vanilla: false,
             separation: None,
-            water_masks: vec![],
+            water_masks: water_masks.clone(),
             global_pool: Some(pool),
             verify_pool,
             max_coord: default_max_coord(),
             search_mode: SearchMode::NormalWorld,
-            scene_features: vec![],
+            scene_features: scene_features.clone(),
             top_k: default_top_k(),
             debug_mode: false,
         };
@@ -1524,7 +1706,7 @@ mod accuracy_tests {
             .unwrap_or("unknown")
             .to_owned();
         let artifact = serde_json::json!({
-            "command": "CARGO_BUILD_JOBS=1 CARGO_PROFILE_RELEASE_OPT_LEVEL=1 CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test --release fixture_global_search_benchmark_192_and_200 -- --ignored --nocapture",
+            "command": "CARGO_BUILD_JOBS=1 CARGO_PROFILE_RELEASE_OPT_LEVEL=1 CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test --release --manifest-path src-tauri/Cargo.toml fixture_global_search_benchmark_192_and_200 -- --ignored --nocapture",
             "releaseBuildProfileOverrides": {
                 "optLevel": 1,
                 "lto": false,
@@ -1548,6 +1730,142 @@ mod accuracy_tests {
         });
         let destination =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/benchmark_results.json");
+        std::fs::write(destination, serde_json::to_vec_pretty(&artifact).unwrap()).unwrap();
+    }
+
+    #[test]
+    #[ignore = "release benchmark; writes src-tauri/target/local_stage5_benchmark.json"]
+    fn fixture_local_stage5_ranking() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests_ss");
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("feature_measurements.json")).unwrap())
+                .unwrap();
+        let fixture = std::fs::read_to_string(root.join("real_coordonates.txt")).unwrap();
+        let fields: std::collections::HashMap<_, _> = fixture
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .collect();
+        let images = metadata["images"].as_array().unwrap();
+        let features = images
+            .iter()
+            .map(|image| serde_json::from_value(image["features"].clone()).unwrap())
+            .collect::<Vec<[f32; 6]>>();
+        let surfaces = images
+            .iter()
+            .map(|image| serde_json::from_value(image["surfaces"].clone()).unwrap())
+            .collect::<Vec<[f32; 4]>>();
+        let photo_profiles = images
+            .iter()
+            .map(|image| serde_json::from_value(image["profile"].clone()).unwrap())
+            .collect::<Vec<Vec<Option<f32>>>>();
+        let photo_relief = images
+            .iter()
+            .map(|image| image["relief"].as_f64().unwrap() as f32)
+            .collect::<Vec<_>>();
+        let scene_features = images
+            .iter()
+            .map(|image| serde_json::from_value(image["sceneFeatures"].clone()).unwrap())
+            .collect::<Vec<SceneFeatures>>();
+        let water_masks = images
+            .iter()
+            .map(|image| serde_json::from_value(image["waterMask"].clone()).unwrap())
+            .collect::<Vec<Vec<i8>>>();
+        let aspects = images
+            .iter()
+            .map(|image| image["aspect"].as_f64().unwrap() as f32)
+            .collect::<Vec<_>>();
+        let target = Point {
+            x: fields["approx_target_x"].parse().unwrap(),
+            z: fields["approx_target_z"].parse().unwrap(),
+        };
+        let tolerance = fields["tolerance_blocks"].parse::<f64>().unwrap();
+        let mut runs = Vec::new();
+        for top_k in [10, 60] {
+            let request = SearchRequest {
+                seed: fields["seed"].into(),
+                version: fields["version"].into(),
+                center_x: target.x,
+                center_z: target.z,
+                radius: 2048,
+                features: features.clone(),
+                surfaces: surfaces.clone(),
+                clues: vec![(6, 5), (5, 5), (4, 5), (2, -5)],
+                biome_radius: Some(200),
+                primary: -1,
+                nearby: None,
+                nearby_distance: 256,
+                photo_biomes: vec![],
+                photo_relief: photo_relief.clone(),
+                photo_profiles: photo_profiles.clone(),
+                photo_coast: None,
+                deep_search: true,
+                quadrants: 8,
+                fov: metadata["verticalFov"].as_f64().unwrap() as f32,
+                aspects: aspects.clone(),
+                vanilla: false,
+                separation: None,
+                water_masks: water_masks.clone(),
+                global_pool: None,
+                verify_pool: false,
+                max_coord: default_max_coord(),
+                search_mode: SearchMode::NormalWorld,
+                scene_features: scene_features.clone(),
+                top_k,
+                debug_mode: top_k == 60,
+            };
+            let started = Instant::now();
+            let result = search(request).unwrap();
+            let elapsed_ms = started.elapsed().as_secs_f64() * 1000.;
+            let distance = |candidate: &Candidate| {
+                f64::from(candidate.position.x - target.x)
+                    .hypot(f64::from(candidate.position.z - target.z))
+            };
+            let first_qualifying_rank = result
+                .candidates
+                .iter()
+                .position(|candidate| distance(candidate) <= tolerance)
+                .map(|index| index + 1);
+            let nearest = result
+                .candidates
+                .iter()
+                .map(|candidate| distance(candidate))
+                .min_by(f64::total_cmp);
+            let candidates = result
+                .candidates
+                .iter()
+                .take(5)
+                .map(|candidate| {
+                    serde_json::json!({
+                        "position": candidate.position,
+                        "distanceFromApproxTarget": distance(candidate),
+                        "rankScore": candidate.rank_score,
+                        "signals": candidate.signals,
+                    })
+                })
+                .collect::<Vec<_>>();
+            runs.push(serde_json::json!({
+                "topK": top_k,
+                "debugMode": top_k == 60,
+                "candidateCount": result.candidates.len(),
+                "deepChecked": result.deep_checked,
+                "firstQualifyingRank": first_qualifying_rank,
+                "firstQualifyingRankStatus": first_qualifying_rank.map_or("MISS", |_| "HIT"),
+                "nearestCandidateDistance": nearest,
+                "searchMs": elapsed_ms,
+                "top5": candidates,
+            }));
+        }
+        let artifact = serde_json::json!({
+            "fixtureMode": "live_local_ai_pixel_stage5_extraction_replay",
+            "biomeRadius": 200,
+            "quadrant": "++",
+            "deepSearch": true,
+            "targetToleranceBlocks": tolerance,
+            "extractionMs": metadata["extraction"]["elapsedMs"],
+            "runs": runs,
+        });
+        let destination = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/local_stage5_benchmark.json");
         std::fs::write(destination, serde_json::to_vec_pretty(&artifact).unwrap()).unwrap();
     }
 }

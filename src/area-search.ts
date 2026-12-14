@@ -23,7 +23,7 @@ export const biomes = [
 type PoolEntry = {x:number; z:number; quality:number};
 export type SearchMode = "normal_world" | "unstable_smp";
 interface Candidate {
-  signals?: {biome:number; water:number|null; skyline:number; joint:number; reliefElevationScore:number; waterlineShoreScore:number; surfaceVegetationScore:number; multiClipConsistencyScore:number; totalScore:number; source:string; anchor:MapPoint};
+  signals?: {biome:number; water:number|null; skyline:number; joint:number; reliefConfidence:number; waterlineConfidence:number; surfaceConfidence:number; multiViewConfidence:number; reliefElevationScore:number; waterlineShoreScore:number; surfaceVegetationScore:number; multiClipConsistencyScore:number; totalScore:number; source:string; anchor:MapPoint};
   position: MapPoint;
   distanceFromCenter: number;
   nearbyPosition: MapPoint | null;
@@ -53,10 +53,10 @@ export interface SearchResult {
 }
 
 export interface SceneFeatures {
-  horizonY:number; skyFraction:number; terrainFraction:number; thetaImg:number; cameraHeight:number;
-  reliefFlat:number; reliefUndulating:number; reliefSteep:number; elevationContrast:number;
-  cliffRidge:number; valleyBasin:number; waterVisible:number; waterConfidence:number;
-  shorelineConfidence:number; buildMaskConfidence:number; foliageSwamp:number;
+  horizonY:number; horizonConfidence:number; skyFraction:number; terrainFraction:number; thetaImg:number; cameraHeight:number;
+  reliefFlat:number; reliefUndulating:number; reliefSteep:number; elevationContrast:number; reliefConfidence:number;
+  cliffRidge:number; valleyBasin:number; waterVisible:number; waterConfidence:number; waterObservability:number;
+  shorelineConfidence:number; buildMaskConfidence:number; surfaceConfidence:number; foliageSwamp:number;
   foliageForest:number; foliageTaiga:number; surfaceGrass:number; surfaceMud:number;
   surfaceSand:number; surfaceGravel:number; surfaceStone:number; surfaceSnow:number;
   surfaceWater:number;
@@ -292,6 +292,7 @@ export function setupAreaSearch(form: HTMLFormElement, world: HTMLFormElement) {
         details.textContent += ` · Biomes ${show(s.biome)} · Water ${show(s.water)} · Skyline ${show(s.skyline)} · Joint ${show(s.joint)}`;
         if (request.debugMode || request.topK===60) {
           details.textContent += ` · Relief ${show(s.reliefElevationScore)} · Shore ${show(s.waterlineShoreScore)} · Vegetation ${show(s.surfaceVegetationScore)} · Consistency ${show(s.multiClipConsistencyScore)} · Total ${show(s.totalScore)}`;
+          details.textContent += ` · Observability R/W/S/M ${show(s.reliefConfidence)}/${show(s.waterlineConfidence)}/${show(s.surfaceConfidence)}/${show(s.multiViewConfidence)}`;
         }
         details.title="Scores out of 100. Joint measures camera spacing and agreement of projected peaks. Water uses the sampled Y = 62 contour.";
       } else if (candidate.rankScore != null && candidate.poses?.length) {

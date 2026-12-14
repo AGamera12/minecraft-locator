@@ -2,13 +2,13 @@ import { waterMask } from "./water-mask.ts";
 import { scene } from "./scene.ts";
 import { detectPatch } from "./patch-detector.ts";
 
-export function skylineRelief(data: Uint8ClampedArray, width: number, height: number, verticalFov = 95, excluded = new Set<number>()) {
+export function skylineRelief(data: Uint8ClampedArray, width: number, height: number, verticalFov = 95, excluded = new Set<number>(), buildMask?:Uint8Array) {
   function sky(x: number, y: number) {
     const index = (y * width + x) * 4;
     const r = data[index], g = data[index + 1], b = data[index + 2];
     return b > 140 && b >= r - 5 && b >= g - 5 && (b - r > 20 || r > 185);
   }
-  const {edges}=scene(data,width,height,excluded);
+  const {edges}=scene(data,width,height,excluded,verticalFov,buildMask);
   const dark = edges.filter(y=>y<height).length>width*.4 && Array.from({length:width},(_,x)=>sky(x,0)).filter(Boolean).length<width*.55;
   const segments: number[][] = Array.from({ length: 24 }, () => []);
   const lines: number[] = [];
@@ -20,6 +20,9 @@ export function skylineRelief(data: Uint8ClampedArray, width: number, height: nu
     const gap = Math.max(1, Math.round(height * 0.025));
     let seenSky = false;
     while (y < height) {
+      if(buildMask?.[Math.floor(y*128/height)*128+Math.floor(x*128/width)]){y++;continue;}
+      const pixel=(y*width+x)*4;
+      if(data[pixel]>200&&data[pixel+1]>120&&data[pixel+2]<90&&data[pixel]-data[pixel+1]>35){y++;continue;}
       if (sky(x,y)) { seenSky = true; y++; continue; }
       let next = y + 1;
       while (next < height && next <= y+gap && !sky(x,next)) next++;
@@ -58,30 +61,43 @@ export async function photoRelief(file: File, verticalFov = 95, excluded = new S
     const contextPixels=context.getImageData(0,0,canvas.width,canvas.height).data;
     let reading = skylineRelief(contextPixels, canvas.width, canvas.height, verticalFov, excluded);
     let neural: Awaited<ReturnType<typeof import("./neural").analyze>> | undefined;
-    const {features,surfaces,sceneFeatures}=scene(contextPixels,canvas.width,canvas.height,excluded);
     if (ai) {
       try {
         neural=await (await import("./neural")).analyze(image,verticalFov,excluded);
       } catch (e) { console.warn("Local AI unavailable",e); }
-      if (neural && neural.valid>=16) {
-        const predicted=neural.boundary;
-        if(!reading) {
-          const ys=predicted.flatMap(a=>a===null?[]:[Math.tan(a)]).sort((a,b)=>a-b);
-          reading={profile:predicted,relief:(ys[Math.floor(ys.length*.9)]-ys[Math.floor(ys.length*.1)])/(2*Math.tan(verticalFov*Math.PI/360))};
-        } else {
-          reading.profile=reading.profile.map((a,i)=>{
-            const b=predicted[i];
-            if(b===null || excluded.has(i))return a;
-            if(a===null)return b;
-            // Keep fine pixel alignment and limit the influence of a conflicting class.
-            return a+Math.max(-.035,Math.min(.035,(b-a)*.35));
-          });
-        }
-        for(const [index,fraction] of [[2,neural.trees],[4,neural.rock],[5,neural.wet]])
-          features[index]=Math.max(features[index],Math.min(.75,fraction*3));
+    }
+    const buildMask=neural?.buildMask;
+    if(buildMask) reading=skylineRelief(contextPixels,canvas.width,canvas.height,verticalFov,excluded,buildMask)??reading;
+    if(neural && neural.valid>=16){
+      const predicted=neural.boundary;
+      if(!reading){
+        const ys=predicted.flatMap(a=>a===null?[]:[Math.tan(a)]).sort((a,b)=>a-b);
+        reading={profile:predicted,relief:(ys[Math.floor(ys.length*.9)]-ys[Math.floor(ys.length*.1)])/(2*Math.tan(verticalFov*Math.PI/360))};
+      }else{
+        reading.profile=reading.profile.map((a,i)=>{
+          const b=predicted[i];
+          if(b===null || excluded.has(i))return a;
+          if(a===null)return b;
+          // Keep fine pixel alignment and limit the influence of a conflicting class.
+          return a+Math.max(-.035,Math.min(.035,(b-a)*.35));
+        });
       }
     }
+    const {features,surfaces,sceneFeatures}=scene(contextPixels,canvas.width,canvas.height,excluded,verticalFov,buildMask);
     if (!reading) return undefined;
+    const mask=waterMask(contextPixels,canvas.width,canvas.height,reading.profile,verticalFov,buildMask);
+    sceneFeatures.waterObservability=mask.filter(value=>value>=0).length/mask.length;
+    if(neural && neural.valid>=16){
+      for(const [index,fraction] of [[2,neural.trees],[4,neural.rock],[5,neural.wet]])
+        features[index]=Math.max(features[index],Math.min(.75,fraction*3));
+      sceneFeatures.foliageForest=Math.max(sceneFeatures.foliageForest,Math.min(1,neural.trees*3));
+      sceneFeatures.surfaceStone=Math.max(sceneFeatures.surfaceStone,Math.min(1,neural.rock*3));
+      sceneFeatures.surfaceWater=Math.max(sceneFeatures.surfaceWater,Math.min(1,neural.wet*3));
+      sceneFeatures.waterConfidence=Math.max(sceneFeatures.waterConfidence,Math.min(1,neural.wet*3));
+      sceneFeatures.waterVisible=sceneFeatures.waterConfidence;
+      sceneFeatures.shorelineConfidence=Math.max(sceneFeatures.shorelineConfidence,Math.min(1,neural.wet*3));
+      sceneFeatures.surfaceConfidence=Math.max(sceneFeatures.surfaceConfidence,neural.valid/24);
+    }
     const focal = canvas.height / (2 * Math.tan(verticalFov * Math.PI / 360));
     const step = canvas.width / reading.profile.length;
     context.fillStyle = "#ff3388";
@@ -91,7 +107,7 @@ export async function photoRelief(file: File, verticalFov = 95, excluded = new S
       context.fillRect(i * step, y - 1, step, 2);
     });
     canvas.setAttribute("aria-label", "Detected skyline in pink");
-    return { ...reading, waterMask:waterMask(contextPixels,canvas.width,canvas.height,reading.profile,verticalFov), features, surfaces, sceneFeatures, neural, canvas, aspect: image.width / image.height };
+    return { ...reading, waterMask:mask, features, surfaces, sceneFeatures, neural, canvas, aspect: image.width / image.height };
   } finally {
     image.close();
   }
