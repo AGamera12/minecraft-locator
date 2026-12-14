@@ -5,6 +5,14 @@ use std::collections::BinaryHeap;
 const LIMIT: usize = 60;
 pub(super) static VERIFIED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum CompactnessMode {
+    CentroidOffset,
+    #[default]
+    ProximityPresence,
+}
+
 pub(super) fn mode_prior(mode: SearchMode, x: i32, z: i32) -> f32 {
     match mode {
         SearchMode::NormalWorld => (-(f64::from(x).hypot(f64::from(z))) / 2_000_000.).exp() as f32,
@@ -16,6 +24,26 @@ pub(super) struct Entry {
     pub(super) quality: i32,
     pub(super) x: i32,
     pub(super) z: i32,
+}
+
+#[test]
+fn verified_candidates_sort_by_descending_rank_score() {
+    let candidate = |score, x| Candidate {
+        position: Point { x, z: 0 },
+        distance_from_center: 0,
+        nearby_position: None,
+        nearby_distance: None,
+        terrain_fit: None,
+        rank_score: Some(score),
+        signals: None,
+        climate_loss: 0.,
+        skyline_previews: Vec::new(),
+        poses: Vec::new(),
+    };
+    let mut candidates = vec![candidate(0.61, 1), candidate(0.89, 2)];
+    candidates.sort_by(candidate_order);
+    assert_eq!(candidates[0].rank_score, Some(0.89));
+    assert_eq!(candidates[1].rank_score, Some(0.61));
 }
 
 pub(super) struct RunTrace {
@@ -30,7 +58,7 @@ pub(super) struct RunTrace {
 #[cfg_attr(not(test), allow(dead_code))]
 pub(super) struct ProposalScore {
     pub entry: Entry,
-    pub biome_compactness: f32,
+    pub biome_fit: f32,
     pub scene_match: f32,
     pub mode_prior: f32,
 }
@@ -57,6 +85,14 @@ pub(super) struct Signals {
     pub(super) total_score: f32,
     pub(super) source: String,
     pub(super) anchor: Point,
+}
+
+fn candidate_order(a: &Candidate, b: &Candidate) -> std::cmp::Ordering {
+    b.rank_score
+        .unwrap()
+        .total_cmp(&a.rank_score.unwrap())
+        .then_with(|| b.position.x.cmp(&a.position.x))
+        .then_with(|| b.position.z.cmp(&a.position.z))
 }
 
 // The least promising entry is always at the root. The same 60 records
@@ -128,6 +164,39 @@ fn compactness(grid: &[i32], n: i32, x: i32, z: i32, step: i32, r: i32, required
     (1. - (spread / required.len() as f32).sqrt() / r as f32).clamp(0., 1.)
 }
 
+fn proximity_presence(
+    grid: &[i32],
+    n: i32,
+    x: i32,
+    z: i32,
+    step: i32,
+    r: i32,
+    required: &[i32],
+) -> f32 {
+    let reach = r / step;
+    let mut total = 0.;
+    for &biome in required {
+        let mut nearest_distance_sq = None::<i32>;
+        for dz in -reach..=reach {
+            for dx in -reach..=reach {
+                let distance_sq = dx * dx + dz * dz;
+                if distance_sq * step * step <= r * r
+                    && grid[((z + dz) * n + x + dx) as usize] == biome
+                {
+                    nearest_distance_sq =
+                        Some(nearest_distance_sq.map_or(distance_sq, |old| old.min(distance_sq)));
+                }
+            }
+        }
+        let Some(nearest_distance_sq) = nearest_distance_sq else {
+            return 0.;
+        };
+        let nearest_distance = (nearest_distance_sq as f32).sqrt() * step as f32;
+        total += (1. - nearest_distance / r as f32).clamp(0., 1.);
+    }
+    total / required.len() as f32
+}
+
 pub(super) fn run(
     req: &SearchRequest,
     seed: i64,
@@ -174,6 +243,9 @@ fn run_inner(
             .is_some_and(|quota| !(1..=LIMIT).contains(&quota))
         || req
             .fallback_skyline_weight
+            .is_some_and(|weight| !weight.is_finite() || !(0.0..=1.0).contains(&weight))
+        || req
+            .pre_rerank_compactness_weight
             .is_some_and(|weight| !weight.is_finite() || !(0.0..=1.0).contains(&weight))
     {
         return Err("Invalid global search inputs.".into());
@@ -237,21 +309,24 @@ fn run_inner(
     let mut scored_entries = Vec::with_capacity(proposals.len());
     for (p, _, loss) in proposals {
         let scene_match = (1. - loss as f32 / 10000.).clamp(0., 1.);
-        let biome_compactness = if required.len() >= 2 {
-            compactness(
-                &grid,
-                n,
-                (p.x - start.x) / step,
-                (p.z - start.z) / step,
-                step,
-                r,
-                &required,
-            )
+        let biome_fit = if required.len() >= 2 {
+            let x = (p.x - start.x) / step;
+            let z = (p.z - start.z) / step;
+            match req
+                .pre_rerank_compactness_mode
+                .unwrap_or(CompactnessMode::default())
+            {
+                CompactnessMode::CentroidOffset => compactness(&grid, n, x, z, step, r, &required),
+                CompactnessMode::ProximityPresence => {
+                    proximity_presence(&grid, n, x, z, step, r, &required)
+                }
+            }
         } else {
             0.
         };
         let pre_prior_score = if required.len() >= 2 {
-            0.8 * biome_compactness + 0.2 * scene_match
+            let compactness_weight = req.pre_rerank_compactness_weight.unwrap_or(0.5);
+            compactness_weight * biome_fit + (1. - compactness_weight) * scene_match
         } else {
             scene_match
         };
@@ -266,7 +341,7 @@ fn run_inner(
             trace.entries.push(entry);
             trace.score_components.push(ProposalScore {
                 entry,
-                biome_compactness,
+                biome_fit,
                 scene_match,
                 mode_prior: prior,
             });
@@ -320,6 +395,22 @@ mod tests {
         assert!(pool.iter().any(|entry| entry.quality == 99));
         assert!(pool.iter().any(|entry| entry.quality == 98));
         assert!(!pool.iter().any(|entry| entry.quality == 97));
+    }
+
+    #[test]
+    fn proximity_presence_rewards_nearby_required_biomes() {
+        let side = 5;
+        let mut grid = vec![0; side * side];
+        grid[2 * side + 2] = 1;
+        grid[2 * side + 3] = 2;
+        assert_eq!(
+            proximity_presence(&grid, side as i32, 2, 2, 10, 20, &[1, 2]),
+            0.75
+        );
+        assert_eq!(
+            proximity_presence(&grid, side as i32, 2, 2, 10, 20, &[1, 3]),
+            0.
+        );
     }
 
     #[test]
@@ -1124,13 +1215,7 @@ fn verify(
             Ok(())
         })?;
     }
-    out.sort_by(|a, b| {
-        a.rank_score
-            .unwrap()
-            .total_cmp(&b.rank_score.unwrap())
-            .then_with(|| b.position.x.cmp(&a.position.x))
-            .then_with(|| b.position.z.cmp(&a.position.z))
-    });
+    out.sort_by(candidate_order);
     let mut deduplicated = Vec::with_capacity(req.top_k);
     for candidate in out {
         if deduplicated

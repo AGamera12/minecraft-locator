@@ -37,6 +37,17 @@ test("world scan defaults to 12M, permits 30M, and prioritizes SMP corridors",()
     [0,1,2,3,4,5,6,7,8,9,10,11]);
 });
 
+test("origin-centered presets cover their selected distance with appropriately sized tiles",()=>{
+  for(const distance of [4096,8192,16384,32768,65536,131072]){
+    assert.equal(tileCount(8,distance),Math.ceil(distance/Math.min(16384,distance))**2);
+    const tile=tileAt(8,0,distance);
+    assert.equal(tile.radius,Math.min(8192,distance/2));
+    assert.ok(Math.abs(tile.centerX)+tile.radius<=distance);
+    assert.ok(Math.abs(tile.centerZ)+tile.radius<=distance);
+    assert.equal(tile.quadrants,8);
+  }
+});
+
 test("checkpoint resumes after completed tile, retries interrupted tile, isolates requests",async()=>{
   const data = new Map();
   globalThis.localStorage={getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)};

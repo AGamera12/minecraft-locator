@@ -435,6 +435,8 @@ window.addEventListener("DOMContentLoaded", () => {
       range.value = "2048";
       area.syncRange();
     }
+    (areaForm.elements.namedItem("world-scan-distance") as HTMLSelectElement).value = "";
+    area.syncRange();
     const radius = Number(range.value);
     const limit = 30_000_000 - radius;
     const clamp = (value: number) => Math.min(limit, Math.max(-limit, value));
@@ -476,7 +478,7 @@ window.addEventListener("DOMContentLoaded", () => {
       const coast = new FormData(areaForm).get("photo-coast");
       if (coast === "mostly_land" || coast === "water_surrounds") request.photoCoast = coast;
     }
-    const border = request.radius >= 12_000_000;
+    const border = request.worldScanDistance !== undefined || request.radius >= 12_000_000;
     if (!border && snapshot?.result.surface && JSON.stringify(snapshot.request) === JSON.stringify(request)) {
       showStep(resultsStep);
       return;

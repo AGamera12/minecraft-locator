@@ -93,11 +93,16 @@ export interface SearchRequest {
   photoProfiles?: (number | null)[][];
   photoCoast?: "mostly_land" | "water_surrounds";
   maxCoord?: number;
+  worldScanDistance?:number;
   searchMode?: SearchMode;
   // Keep at most K best candidate pins per tile before merging into the global Top 60.
   globalTileQuota?:number;
   // Scale skyline confidence only for frames with neuralValid === 0.
   fallbackSkylineWeight?:number;
+  // Compactness/scene mix; defaults to 0.5.
+  preRerankCompactnessWeight?:number;
+  // Defaults to proximity_presence; centroid_offset scores per-biome centroid offsets.
+  preRerankCompactnessMode?:"centroid_offset"|"proximity_presence";
 }
 
 export const searchBiomes = (request: SearchRequest) =>
@@ -133,8 +138,9 @@ export function setupAreaSearch(form: HTMLFormElement, world: HTMLFormElement) {
   primary.value = "7";
 
   const radius = form.elements.namedItem("radius") as HTMLSelectElement;
+  const worldScanDistance = form.elements.namedItem("world-scan-distance") as HTMLSelectElement;
   function syncRange() {
-    const worldScan = Number(radius.value) >= 12_000_000;
+    const worldScan = !!worldScanDistance.value || Number(radius.value) >= 12_000_000;
     for (const name of ["center-x","center-z"]) {
       const field = form.elements.namedItem(name) as HTMLInputElement;
       field.disabled = worldScan;
@@ -145,6 +151,7 @@ export function setupAreaSearch(form: HTMLFormElement, world: HTMLFormElement) {
     form.querySelector("button")!.textContent = worldScan ? "Start or resume scan" : "Find areas";
   }
   radius.addEventListener("change", syncRange);
+  worldScanDistance.addEventListener("change", syncRange);
   function readRequest(): SearchRequest {
     const fields = new FormData(form);
     const worldFields = new FormData(world);
@@ -155,7 +162,10 @@ export function setupAreaSearch(form: HTMLFormElement, world: HTMLFormElement) {
       centerX: Number(fields.get("center-x")),
       centerZ: Number(fields.get("center-z")),
       radius: Number(fields.get("radius")),
-      maxCoord: Number(fields.get("radius")) >= 12_000_000 ? Number(fields.get("radius")) : 12_000_000,
+      maxCoord: worldScanDistance.value
+        ? Number(worldScanDistance.value)
+        : Number(fields.get("radius")) >= 12_000_000 ? Number(fields.get("radius")) : 12_000_000,
+      ...(worldScanDistance.value ? { worldScanDistance: Number(worldScanDistance.value) } : {}),
       searchMode: String(fields.get("search-mode") ?? "normal_world") as SearchMode,
       primary: Number(primary.value),
       nearby: nearby.value === "" ? null : Number(nearby.value),
@@ -190,6 +200,7 @@ export function setupAreaSearch(form: HTMLFormElement, world: HTMLFormElement) {
     set(form, "center-x", request.centerX);
     set(form, "center-z", request.centerZ);
     set(form, "radius", request.radius);
+    set(form, "world-scan-distance", request.worldScanDistance ?? "");
     set(form, "search-mode", request.searchMode ?? "normal_world");
     syncRange();
   }
