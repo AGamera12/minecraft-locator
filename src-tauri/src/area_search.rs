@@ -135,6 +135,8 @@ pub struct SearchRequest {
     verify_pool: bool,
     #[serde(default = "default_max_coord")]
     max_coord: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    world_scan_distance: Option<i32>,
     #[serde(default)]
     search_mode: SearchMode,
     #[serde(default)]
@@ -143,6 +145,10 @@ pub struct SearchRequest {
     global_tile_quota: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fallback_skyline_weight: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pre_rerank_compactness_weight: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pre_rerank_compactness_mode: Option<global::CompactnessMode>,
     #[serde(default = "default_top_k")]
     top_k: usize,
     #[serde(default)]
@@ -381,13 +387,21 @@ fn validate(request: &SearchRequest) -> Result<(i64, i32, Point), String> {
         || request
             .fallback_skyline_weight
             .is_some_and(|weight| !weight.is_finite() || !(0.0..=1.0).contains(&weight))
+        || request
+            .pre_rerank_compactness_weight
+            .is_some_and(|weight| !weight.is_finite() || !(0.0..=1.0).contains(&weight))
     {
         return Err("Invalid global ranking experiment settings.".into());
     }
     if !(1..=15).contains(&request.quadrants) {
         return Err("Select one or more quadrants in the search square.".into());
     }
-    if !matches!(request.max_coord, 12_000_000 | 30_000_000) {
+    let supported_world_scan_distances = [4_096, 8_192, 16_384, 32_768, 65_536, 131_072];
+    let world_scan_distance_valid = request.world_scan_distance.is_some_and(|distance| {
+        supported_world_scan_distances.contains(&distance)
+            && request.max_coord == i64::from(distance)
+    });
+    if !matches!(request.max_coord, 12_000_000 | 30_000_000) && !world_scan_distance_valid {
         return Err("Choose a supported world-search limit.".into());
     }
     if request
@@ -410,6 +424,9 @@ fn validate(request: &SearchRequest) -> Result<(i64, i32, Point), String> {
     }
     if !matches!(request.radius, 256 | 512 | 1024 | 2048 | 4096 | 8192) {
         return Err("Choose a supported search radius.".into());
+    }
+    if request.world_scan_distance.is_some() && !world_scan_distance_valid {
+        return Err("Choose a supported distance from the world origin.".into());
     }
     let max_center = WORLD_LIMIT - request.radius;
     if !(-max_center..=max_center).contains(&request.center_x)
@@ -1197,10 +1214,13 @@ mod tests {
             verify_pool: false,
             deep_search: false,
             max_coord: default_max_coord(),
+            world_scan_distance: None,
             search_mode: SearchMode::default(),
             scene_features: vec![],
             global_tile_quota: None,
             fallback_skyline_weight: None,
+            pre_rerank_compactness_weight: None,
+            pre_rerank_compactness_mode: None,
             top_k: default_top_k(),
             debug_mode: false,
         })
@@ -1241,10 +1261,13 @@ mod tests {
             verify_pool: false,
             deep_search: false,
             max_coord: default_max_coord(),
+            world_scan_distance: None,
             search_mode: SearchMode::default(),
             scene_features: vec![],
             global_tile_quota: None,
             fallback_skyline_weight: None,
+            pre_rerank_compactness_weight: None,
+            pre_rerank_compactness_mode: None,
             top_k: default_top_k(),
             debug_mode: false,
         };
@@ -1282,10 +1305,13 @@ mod tests {
             verify_pool: false,
             deep_search: true,
             max_coord: default_max_coord(),
+            world_scan_distance: None,
             search_mode: SearchMode::default(),
             scene_features: vec![],
             global_tile_quota: None,
             fallback_skyline_weight: None,
+            pre_rerank_compactness_weight: None,
+            pre_rerank_compactness_mode: None,
             top_k: default_top_k(),
             debug_mode: false,
         })
@@ -1349,6 +1375,13 @@ mod accuracy_tests {
         assert!(q.scene_features.is_empty());
         assert_eq!(q.global_tile_quota, None);
         assert_eq!(q.fallback_skyline_weight, None);
+        assert_eq!(q.pre_rerank_compactness_weight, None);
+        assert_eq!(q.pre_rerank_compactness_mode, None);
+        assert_eq!(q.pre_rerank_compactness_weight.unwrap_or(0.5), 0.5);
+        assert_eq!(
+            q.pre_rerank_compactness_mode.unwrap_or_default(),
+            global::CompactnessMode::ProximityPresence
+        );
         assert_eq!(quadrant(Point { x: 0, z: 0 }), 8);
         assert_eq!(quadrant(Point { x: -1, z: 0 }), 4);
         assert_eq!(quadrant(Point { x: 0, z: -1 }), 2);
@@ -1367,7 +1400,48 @@ mod accuracy_tests {
         q.fallback_skyline_weight = Some(f32::NAN);
         assert!(validate(&q).is_err());
         q.fallback_skyline_weight = Some(0.25);
+        q.pre_rerank_compactness_weight = Some(0.5);
         assert!(validate(&q).is_ok());
+        q.pre_rerank_compactness_weight = Some(1.1);
+        assert!(validate(&q).is_err());
+        q.pre_rerank_compactness_weight = Some(f32::NAN);
+        assert!(validate(&q).is_err());
+    }
+
+    #[test]
+    fn origin_centered_world_scan_distances_validate() {
+        let mut q: SearchRequest = serde_json::from_str(
+            r#"{"seed":"0","version":"1.21.3","centerX":0,"centerZ":0,"radius":2048,"primary":7,"nearby":null,"nearbyDistance":256}"#,
+        )
+        .unwrap();
+        for distance in [4_096, 8_192, 16_384, 32_768, 65_536, 131_072] {
+            q.world_scan_distance = Some(distance);
+            q.max_coord = i64::from(distance);
+            assert!(validate(&q).is_ok(), "distance {distance} should be valid");
+        }
+        q.world_scan_distance = Some(8_000);
+        q.max_coord = 8_000;
+        assert!(validate(&q).is_err());
+        q.world_scan_distance = None;
+        assert!(validate(&q).is_err());
+    }
+
+    #[test]
+    fn compactness_mode_is_opt_in_and_deserializes() {
+        let default_request: SearchRequest = serde_json::from_str(
+            r#"{"seed":"0","version":"1.21.3","centerX":0,"centerZ":0,"radius":512,"primary":-1,"nearby":null,"nearbyDistance":256}"#,
+        )
+        .unwrap();
+        assert_eq!(default_request.pre_rerank_compactness_mode, None);
+
+        let experiment_request: SearchRequest = serde_json::from_str(
+            r#"{"seed":"0","version":"1.21.3","centerX":0,"centerZ":0,"radius":512,"primary":-1,"nearby":null,"nearbyDistance":256,"preRerankCompactnessMode":"proximity_presence"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            experiment_request.pre_rerank_compactness_mode,
+            Some(global::CompactnessMode::ProximityPresence)
+        );
     }
 
     #[test]
@@ -1590,10 +1664,13 @@ mod accuracy_tests {
             global_pool: Some(pool),
             verify_pool,
             max_coord: default_max_coord(),
+            world_scan_distance: None,
             search_mode: SearchMode::NormalWorld,
             scene_features: scene_features.clone(),
             global_tile_quota: None,
             fallback_skyline_weight: None,
+            pre_rerank_compactness_weight: None,
+            pre_rerank_compactness_mode: None,
             top_k: default_top_k(),
             debug_mode: false,
         };
@@ -1862,10 +1939,13 @@ mod accuracy_tests {
                 global_pool: None,
                 verify_pool: false,
                 max_coord: default_max_coord(),
+                world_scan_distance: None,
                 search_mode: SearchMode::NormalWorld,
                 scene_features: scene_features.clone(),
                 global_tile_quota: None,
                 fallback_skyline_weight: None,
+                pre_rerank_compactness_weight: None,
+                pre_rerank_compactness_mode: None,
                 top_k,
                 debug_mode: top_k == 60,
             };
@@ -1986,6 +2066,7 @@ mod accuracy_tests {
             global_pool: Some(Vec::new()),
             verify_pool: false,
             max_coord: default_max_coord(),
+            world_scan_distance: None,
             search_mode: SearchMode::NormalWorld,
             scene_features: images
                 .iter()
@@ -2000,6 +2081,8 @@ mod accuracy_tests {
                 .collect(),
             global_tile_quota: None,
             fallback_skyline_weight: None,
+            pre_rerank_compactness_weight: None,
+            pre_rerank_compactness_mode: None,
             top_k: default_top_k(),
             debug_mode: false,
         };
@@ -2090,7 +2173,7 @@ mod accuracy_tests {
                             "biomeFilter": if proposal.biome_rejection.is_some() { "rejected" } else { "passed" },
                             "biomeRejectionReason": proposal.biome_rejection,
                             "sceneLoss": proposal.loss,
-                            "biomeCompactness": score.map(|score| score.biome_compactness),
+                            "biomeFit": score.map(|score| score.biome_fit),
                             "sceneMatch": score.map(|score| score.scene_match),
                             "modePrior": score.map(|score| score.mode_prior),
                             "preRerankScore": score.map(|score| score.entry.quality as f64 / 1_000_000.),
@@ -2319,7 +2402,7 @@ mod accuracy_tests {
             "globalRankAndPruning": raw_rank,
             "verifiedScoresForBestTargetNeighborhoodEntry": {
                 "globalProposalScore": signal.biome,
-                "biomeCompactness": target_score_components.unwrap().biome_compactness,
+                "biomeFit": target_score_components.unwrap().biome_fit,
                 "sceneMatch": target_score_components.unwrap().scene_match,
                 "modePrior": target_score_components.unwrap().mode_prior,
                 "skylineHorizon": signal.skyline,
@@ -2417,6 +2500,7 @@ mod accuracy_tests {
             global_pool: Some(Vec::new()),
             verify_pool: false,
             max_coord: default_max_coord(),
+            world_scan_distance: None,
             search_mode: SearchMode::NormalWorld,
             scene_features: images
                 .iter()
@@ -2431,6 +2515,8 @@ mod accuracy_tests {
                 .collect(),
             global_tile_quota: None,
             fallback_skyline_weight: None,
+            pre_rerank_compactness_weight: Some(0.5),
+            pre_rerank_compactness_mode: Some(global::CompactnessMode::ProximityPresence),
             top_k: 60,
             debug_mode: true,
         };
@@ -2438,6 +2524,7 @@ mod accuracy_tests {
         let version = parse_version(&request_template.version).unwrap();
         let mut tile_candidates = Vec::<Vec<global::Entry>>::with_capacity(90);
         let mut baseline_pool = Vec::new();
+        let mut target_proposal_components = None;
         let scan_started = Instant::now();
         for index in 0..90 {
             let ring = (index as f64).sqrt().floor() as i32;
@@ -2473,6 +2560,15 @@ mod accuracy_tests {
                 &mut trace,
             )
             .unwrap();
+            if index == 0 {
+                target_proposal_components = trace
+                    .score_components
+                    .iter()
+                    .find(|score| {
+                        score.entry.x == target_proposal.x && score.entry.z == target_proposal.z
+                    })
+                    .copied();
+            }
             baseline_pool = result.global_pool.unwrap_or_default();
             tile_candidates.push(trace.entries);
         }
@@ -2482,6 +2578,20 @@ mod accuracy_tests {
             .find(|entry| entry.x == target_proposal.x && entry.z == target_proposal.z)
             .copied()
             .expect("target-area proposal should be scored in tile (0,0)");
+        let nearby_shortlist = baseline_pool
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| {
+                let dx = i64::from(entry.x) - i64::from(target.x);
+                let dz = i64::from(entry.z) - i64::from(target.z);
+                (dx * dx + dz * dz <= 250_i64 * 250_i64).then_some(serde_json::json!({
+                    "rank": index + 1,
+                    "position": {"x": entry.x, "z": entry.z},
+                    "distanceFromApproxTarget": (dx as f64).hypot(dz as f64),
+                    "score": entry.quality as f64 / 1_000_000.,
+                }))
+            })
+            .collect::<Vec<_>>();
 
         let mut pool_scenarios = Vec::new();
         let mut baseline_pool_merge_ms = 0.;
@@ -2563,7 +2673,7 @@ mod accuracy_tests {
         }
 
         let mut reranked = Vec::new();
-        for weight in [1.0, 0.1] {
+        for weight in [0.5] {
             let mut request = request_template.clone();
             request.verify_pool = true;
             request.fallback_skyline_weight = Some(weight);
@@ -2577,6 +2687,8 @@ mod accuracy_tests {
                 "top10": result.candidates.iter().take(10).map(|candidate| serde_json::json!({
                     "position": candidate.position,
                     "rankScore": candidate.rank_score,
+                    "distanceFromApproxTarget": f64::from(candidate.position.x - target.x)
+                        .hypot(f64::from(candidate.position.z - target.z)),
                     "skylineScore": candidate.signals.as_ref().map(|signals| signals.skyline),
                     "totalScore": candidate.signals.as_ref().map(|signals| signals.total_score),
                 })).collect::<Vec<_>>(),
@@ -2585,8 +2697,22 @@ mod accuracy_tests {
 
         let artifact = serde_json::json!({
             "fixture": "tests_ss 4-frame replay, 90 tiles, ++ quadrant",
+            "preRerankCompactnessMode": "proximity_presence",
+            "preRerankCompactnessWeight": 0.5,
             "approximateTarget": target,
             "targetProposal": target_proposal,
+            "targetProposalScore": target_proposal_entry.quality as f64 / 1_000_000.,
+            "targetProposalScoreComponents": target_proposal_components.map(|score| serde_json::json!({
+                "proximityPresence": score.biome_fit,
+                "sceneMatch": score.scene_match,
+                "modePrior": score.mode_prior,
+            })),
+            "targetProposalShortlistRank": baseline_pool
+                .iter()
+                .position(|entry| entry.x == target_proposal.x && entry.z == target_proposal.z)
+                .map(|index| index + 1),
+            "top60CutoffScore": baseline_pool.last().map(|entry| entry.quality as f64 / 1_000_000.),
+            "nearbyCandidatesWithin250InTop60": nearby_shortlist,
             "targetTile": {"tileX": 0, "tileZ": 0, "tileIndex": 0},
             "neuralValidColumns": images.iter().map(|image| image["neuralValid"].clone()).collect::<Vec<_>>(),
             "baselineScanMs": baseline_scan_ms,
