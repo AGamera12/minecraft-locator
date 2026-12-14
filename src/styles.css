@@ -146,7 +146,22 @@ button.primary:not(:disabled):hover { background: #a2edda; }
 .area-form fieldset label { display: inline-flex; align-items: center; gap: 6px; margin: 3px 12px 3px 0; }
 .area-form fieldset input[type="checkbox"] { width: auto; min-height: 0; }
 .area-form fieldset small, #structure-picker small { display: block; color: var(--muted); }
-.radius-band { display: grid; grid-template-columns: repeat(auto-fit,minmax(160px,1fr)); gap: 8px; }
+.area-form fieldset.search-area-range { display: grid; gap: 10px; }
+.search-area-range .range-help { margin: 0; }
+.range-controls, .radius-band { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 210px),1fr)); gap: 8px; }
+.area-form fieldset.search-area-range .range-controls > label,
+.area-form fieldset.search-area-range .radius-band > label {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+  gap: 5px;
+  margin: 0;
+}
+.range-controls input,
+.range-controls select,
+.radius-band input { width: 100%; min-width: 150px; }
+.search-area-range .cache-tiles { justify-self: start; margin: 0; }
+.search-area-range #border-note { margin: 0; }
 .structure-clue-row { display: grid; grid-template-columns: minmax(110px,1fr) minmax(110px,1fr) minmax(100px,2fr) auto minmax(100px,1fr) auto; align-items: center; gap: 7px; margin: 8px 0; }
 .structure-clue-row input[type="range"] { min-width: 0; }
 .structure-clue-row button, .candidate-actions button, .result-actions button { min-height: 29px; padding: 3px 7px; font-size: 12px; }
