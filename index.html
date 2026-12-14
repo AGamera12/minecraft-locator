@@ -287,6 +287,57 @@
                   <option value="water_surrounds">Ocean on several sides</option>
                 </select>
               </label>
+              <fieldset class="search-area-range">
+                <legend>Search area / range</legend>
+                <small class="range-help">Local searches use Center X/Z and Search range. Choosing a world scan distance switches to rings expanding from (0, 0). Minimum and maximum radius filter candidate coordinates by distance from the origin.</small>
+                <div class="range-controls">
+                  <label>Search range around Center X/Z
+                    <select name="radius">
+                      <option value="256">256 blocks</option>
+                      <option value="512">512 blocks</option>
+                      <option value="1024">1,024 blocks</option>
+                      <option value="2048" selected>2,048 blocks</option>
+                      <option value="4096">4,096 blocks</option>
+                      <option value="8192">8,192 blocks</option>
+                    </select>
+                  </label>
+                  <label>World scan distance from (0, 0)
+                    <select name="world-scan-distance">
+                      <option value="" selected>Use local search range</option>
+                      <option value="4096">±4,096 blocks (4K)</option>
+                      <option value="8192">±8,192 blocks (8K)</option>
+                      <option value="16384">±16,384 blocks (16K)</option>
+                      <option value="32768">±32,768 blocks (32K)</option>
+                      <option value="65536">±65,536 blocks (64K)</option>
+                      <option value="131072">±131,072 blocks (128K)</option>
+                      <option value="1000000">±1,000,000 blocks (1M)</option>
+                      <option value="2000000">±2,000,000 blocks (2M)</option>
+                      <option value="3000000">±3,000,000 blocks (3M)</option>
+                      <option value="12000000">±12,000,000 blocks (12M)</option>
+                      <option value="30000000">±30,000,000 blocks (30M)</option>
+                    </select>
+                  </label>
+                  <label class="local-center">Center X
+                    <input name="center-x" type="number" value="0" min="-29999999" max="29999999" required>
+                  </label>
+                  <label class="local-center">Center Z
+                    <input name="center-z" type="number" value="0" min="-29999999" max="29999999" required>
+                  </label>
+                </div>
+                <div class="radius-band">
+                  <label>Minimum radius from (0, 0)
+                    <input name="min-radius" type="number" min="0" max="30000000" step="1" placeholder="No minimum">
+                  </label>
+                  <label>Maximum radius from (0, 0)
+                    <input name="max-radius" type="number" min="0" max="30000000" step="1" placeholder="Use scan limit">
+                  </label>
+                  <label>Per-tile finalist cap (optional)
+                    <input name="global-tile-quota" type="number" min="1" max="60" step="1" placeholder="No cap">
+                  </label>
+                </div>
+                <label class="cache-tiles"><input name="cache-tiles" type="checkbox"> Cache up to 8 sampled biome/height tiles for clue refinements</label>
+                <p class="step-note" id="border-note" hidden>Starts at (0, 0) and expands outward to the selected world limit. This can take a long time. Pause to inspect matches. Scan progress is saved locally after each tile.</p>
+              </fieldset>
               <fieldset class="area-quadrants">
                 <legend>World quadrants</legend>
                 <div class="camera-quadrants">
@@ -302,18 +353,6 @@
                     <option value="unstable_smp">Unstable SMP · uniform distance scoring</option>
                   </select>
                 </label>
-                <div class="radius-band">
-                  <label>Minimum radius from (0, 0)
-                    <input name="min-radius" type="number" min="0" max="30000000" step="1" placeholder="No minimum">
-                  </label>
-                  <label>Maximum radius from (0, 0)
-                    <input name="max-radius" type="number" min="0" max="30000000" step="1" placeholder="Use scan limit">
-                  </label>
-                </div>
-                <label>Per-tile finalist cap (optional)
-                  <input name="global-tile-quota" type="number" min="1" max="60" step="1" placeholder="No cap">
-                </label>
-                <label><input name="cache-tiles" type="checkbox"> Cache up to 8 sampled biome/height tiles for clue refinements</label>
               </fieldset>
               <fieldset>
                 <legend>Dimensions to search</legend>
@@ -334,36 +373,6 @@
                 <button class="add-structure-clue" type="button">Add structure clue</button>
                 <small>Structure positions and biome/terrain viability are checked with Cubiomes, not estimated from nearby biomes.</small>
               </details>
-              <label>Search range
-                <select name="radius">
-                  <option value="256">256 blocks</option>
-                  <option value="512">512 blocks</option>
-                  <option value="1024">1,024 blocks</option>
-                  <option value="2048" selected>2,048 blocks</option>
-                  <option value="4096">4,096 blocks</option>
-                  <option value="8192">8,192 blocks</option>
-                  <option value="12000000">Origin → ±12,000,000</option>
-                  <option value="30000000">Origin → ±30,000,000</option>
-                </select>
-              </label>
-              <label>World scan distance from (0, 0)
-                <select name="world-scan-distance">
-                  <option value="" selected>Use search range</option>
-                  <option value="4096">±4,096 blocks</option>
-                  <option value="8192">±8,192 blocks</option>
-                  <option value="16384">±16,384 blocks</option>
-                  <option value="32768">±32,768 blocks</option>
-                  <option value="65536">±65,536 blocks</option>
-                  <option value="131072">±131,072 blocks</option>
-                </select>
-              </label>
-              <label>Center X
-                <input name="center-x" type="number" value="0" min="-29999999" max="29999999" required>
-              </label>
-              <label>Center Z
-                <input name="center-z" type="number" value="0" min="-29999999" max="29999999" required>
-              </label>
-              <p class="step-note" id="border-note" hidden>Starts at 0, 0 and works outward to the selected world limit. This samples terrain and may take a long time. Pause to inspect matches. The latest scan saves measurements and pins locally after each tile. Use the same settings and frames to resume.</p>
               <button class="primary" type="submit">Find areas</button>
             </form>
             <button type="button" id="forget-border" hidden>Clear saved scan progress</button>

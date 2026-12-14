@@ -46,6 +46,10 @@ const WORLD_LIMIT: i32 = 30_000_000;
 const TILE_SIZE: i32 = 64;
 const RESULT_SPACING: i32 = 128;
 const MAX_RESULTS: usize = 12;
+const SUPPORTED_WORLD_SCAN_DISTANCES: [i32; 11] = [
+    4_096, 8_192, 16_384, 32_768, 65_536, 131_072, 1_000_000, 2_000_000, 3_000_000, 12_000_000,
+    30_000_000,
+];
 
 unsafe extern "C" {
     fn locator_cubiomes_version(version: i32) -> i32;
@@ -732,9 +736,8 @@ fn validate(request: &SearchRequest) -> Result<(i64, i32, Point), String> {
     if !(1..=15).contains(&request.quadrants) {
         return Err("Select one or more quadrants in the search square.".into());
     }
-    let supported_world_scan_distances = [4_096, 8_192, 16_384, 32_768, 65_536, 131_072];
     let world_scan_distance_valid = request.world_scan_distance.is_some_and(|distance| {
-        supported_world_scan_distances.contains(&distance)
+        SUPPORTED_WORLD_SCAN_DISTANCES.contains(&distance)
             && request.max_coord == i64::from(distance)
     });
     if !matches!(request.max_coord, 12_000_000 | 30_000_000) && !world_scan_distance_valid {
@@ -2262,7 +2265,7 @@ mod accuracy_tests {
             r#"{"seed":"0","version":"1.21.3","centerX":0,"centerZ":0,"radius":2048,"primary":7,"nearby":null,"nearbyDistance":256}"#,
         )
         .unwrap();
-        for distance in [4_096, 8_192, 16_384, 32_768, 65_536, 131_072] {
+        for distance in SUPPORTED_WORLD_SCAN_DISTANCES {
             q.world_scan_distance = Some(distance);
             q.max_coord = i64::from(distance);
             assert!(validate(&q).is_ok(), "distance {distance} should be valid");
