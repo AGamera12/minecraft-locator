@@ -36,6 +36,7 @@ struct Projection {
 type View = Vec<Projection>;
 pub(super) struct Engine {
     views: Vec<View>,
+    source_indices: Vec<usize>,
     offsets: Vec<Vec<(isize, f32, f32)>>,
     cache: HashMap<(i32, i32), Vec<Pose>>,
     step: i32,
@@ -43,14 +44,14 @@ pub(super) struct Engine {
 impl Engine {
     pub fn new(req: &SearchRequest, step: i32) -> Self {
         let f = (req.fov.to_radians() / 2.).tan();
-        let views = req
+        let view_sources: Vec<_> = req
             .photo_profiles
             .iter()
             .enumerate()
             .filter(|(_, v)| v.iter().flatten().count() >= 16)
             .map(|(i, v)| {
                 let aspect = req.aspects.get(i).copied().unwrap_or(160. / 84.);
-                (-36i32..=36)
+                let view = (-36i32..=36)
                     .step_by(2)
                     .map(|pitch| {
                         let (s, c) = (pitch as f32).to_radians().sin_cos();
@@ -77,9 +78,12 @@ impl Engine {
                             .collect();
                         Projection { pitch, rays }
                     })
-                    .collect()
+                    .collect();
+                (i, view)
             })
             .collect();
+        let source_indices = view_sources.iter().map(|(i, _)| *i).collect();
+        let views = view_sources.into_iter().map(|(_, view)| view).collect();
         let side = 2 * R / step + 1;
         let offsets = (0..BINS)
             .map(|i| {
@@ -100,6 +104,7 @@ impl Engine {
             .collect();
         Self {
             views,
+            source_indices,
             offsets,
             cache: HashMap::new(),
             step,
@@ -107,6 +112,9 @@ impl Engine {
     }
     pub fn usable(&self) -> bool {
         !self.views.is_empty()
+    }
+    pub fn source_index(&self, view: usize) -> usize {
+        self.source_indices[view]
     }
     fn horizon(&self, h: &[f32], p: Point, center: Point, eye: f32) -> [f32; 2 * BINS] {
         let index = ((R + p.z - center.z) / self.step * (2 * R / self.step + 1)

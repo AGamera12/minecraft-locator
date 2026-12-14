@@ -125,15 +125,24 @@ pub(super) fn joint(poses: &[pose::Pose]) -> f32 {
 
 // Compare the predicted near and far biome sectors to each view's visible palette.
 // Repeated observations of one biome contribute once per view.
-pub(super) fn sectors(
+pub(super) struct DetailCosts {
+    pub vegetation: f32,
+    pub surface: f32,
+    pub water: f32,
+}
+
+pub(super) fn detail_costs(
     req: &SearchRequest,
     poses: &[pose::Pose],
     grid: &[i32],
     side: i32,
     start: Point,
     step: i32,
-) -> f32 {
-    let mut cost = 0.;
+) -> DetailCosts {
+    let mut vegetation_cost = 0.;
+    let mut surface_cost = 0.;
+    let mut water_cost = 0.;
+    let mut total_confidence = 0.;
     for (p, (view, v)) in poses.iter().zip(
         req.features
             .iter()
@@ -142,6 +151,17 @@ pub(super) fn sectors(
             .filter(|(_, (_, r))| r.iter().flatten().count() >= 16)
             .map(|(i, (f, _))| (i, f)),
     ) {
+        let surface_confidence = req
+            .scene_features
+            .get(view)
+            .map_or(1., |scene| scene.surface_confidence.clamp(0., 1.));
+        let water_confidence = req.scene_features.get(view).map_or(1., |scene| {
+            if scene.water_observability == 0. {
+                1.
+            } else {
+                (scene.water_observability * scene.shoreline_confidence).clamp(0., 1.)
+            }
+        });
         let mut water = [0f32; 3];
         let mut sand = false;
         let mut hit = [0f32; 6];
@@ -170,18 +190,24 @@ pub(super) fn sectors(
                 hit[i] += 1.;
             }
         }
-        // Only positive evidence: an obscured shoreline conveys no absence.
+        // A missing water observation contributes no negative evidence.
         if let Some(surface) = req.surfaces.get(view) {
             for i in 0..3 {
-                cost += 0.35 * surface[i] * (1. - (water[i] / 4.).min(1.));
+                water_cost += 0.35 * surface[i] * water_confidence * (-water[i] / 4.).exp();
             }
             if !sand {
-                cost += 0.25 * surface[3];
+                surface_cost += 0.25 * surface[3] * surface_confidence;
             }
         }
         for i in 0..6 {
-            cost += v[i] * (1. - (hit[i] / 5.).min(1.));
+            vegetation_cost += v[i] * surface_confidence * (-hit[i] / 5.).exp();
         }
+        total_confidence += surface_confidence.max(water_confidence);
     }
-    cost * 0.004 / poses.len().max(1) as f32
+    let scale = 0.004 / total_confidence.max(1.) as f32;
+    DetailCosts {
+        vegetation: vegetation_cost * scale,
+        surface: surface_cost * scale,
+        water: water_cost * scale,
+    }
 }

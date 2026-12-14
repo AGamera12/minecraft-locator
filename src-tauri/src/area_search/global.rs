@@ -25,6 +25,14 @@ pub(super) struct Signals {
     pub(super) water: Option<f32>,
     pub(super) skyline: f32,
     pub(super) joint: f32,
+    #[serde(default)]
+    pub(super) relief_confidence: f32,
+    #[serde(default)]
+    pub(super) waterline_confidence: f32,
+    #[serde(default)]
+    pub(super) surface_confidence: f32,
+    #[serde(default)]
+    pub(super) multi_view_confidence: f32,
     pub(super) relief_elevation_score: f32,
     pub(super) waterline_shore_score: f32,
     pub(super) surface_vegetation_score: f32,
@@ -213,16 +221,171 @@ mod tests {
             retain(entries.into_iter().rev().collect())
         );
     }
+
+    #[test]
+    fn water_observability_ignores_unknown_mask_cells() {
+        let mut req: SearchRequest = serde_json::from_str(
+            r#"{"seed":"0","version":"1.21.3","centerX":0,"centerZ":0,"radius":512,"primary":-1,"nearby":null,"nearbyDistance":256}"#,
+        )
+        .unwrap();
+        req.photo_profiles = vec![vec![Some(0.); 24]];
+        let mut mask = vec![-1; 384];
+        mask[192..].fill(0);
+        req.water_masks = vec![mask];
+        assert_eq!(skyline_confidence(&req, 0), 1.);
+        assert_eq!(water_observability(&req, 0), 0.5);
+        req.scene_features = vec![SceneFeatures::default()];
+        assert_eq!(observed_water_confidence(&req, 0), 0.);
+        req.scene_features.clear();
+        assert_eq!(observed_water_confidence(&req, 0), 1.);
+    }
+
+    #[test]
+    fn filtered_photo_profiles_retain_source_indices() {
+        let mut req: SearchRequest = serde_json::from_str(
+            r#"{"seed":"0","version":"1.21.3","centerX":0,"centerZ":0,"radius":512,"primary":-1,"nearby":null,"nearbyDistance":256}"#,
+        )
+        .unwrap();
+        req.photo_profiles = vec![vec![None; 24], vec![Some(0.); 24]];
+        let engine = pose::Engine::new(&req, 16);
+        assert_eq!(engine.source_index(0), 1);
+    }
+
+    #[test]
+    fn viewpoint_score_is_smooth_and_honors_measured_separation() {
+        let pose = |x| pose::Pose {
+            x,
+            z: 0,
+            yaw: 0,
+            pitch: 0,
+            eye: 1.62,
+            error: 0.,
+        };
+        let close = [pose(0), pose(64)];
+        let far = [pose(0), pose(512)];
+        assert!(viewpoint_coherence(&close, None) > viewpoint_coherence(&far, None));
+        assert_eq!(viewpoint_coherence(&close, Some(64.)), 1.);
+        assert!(viewpoint_coherence(&far, Some(64.)) < 0.01);
+    }
 }
 
 struct Hypothesis {
     pose: pose::Pose,
     curve: Vec<Option<f32>>,
     sky: f32,
+    skyline_confidence: f32,
     water: Option<f32>,
+    water_confidence: f32,
     cost: f32,
     // Predicted visible peaks, expressed in world coordinates relative to the pin.
     peaks: Vec<(f32, f32)>,
+}
+
+fn skyline_confidence(req: &SearchRequest, view: usize) -> f32 {
+    let profile = &req.photo_profiles[view];
+    let coverage = profile.iter().flatten().count() as f32 / profile.len().max(1) as f32;
+    req.scene_features
+        .get(view)
+        .map_or(coverage, |scene| {
+            coverage.min(if scene.horizon_confidence > 0. {
+                scene.horizon_confidence.clamp(0., 1.)
+            } else {
+                1.
+            })
+        })
+        .clamp(0.05, 1.)
+}
+
+fn water_observability(req: &SearchRequest, view: usize) -> f32 {
+    let Some(mask) = req.water_masks.get(view) else {
+        return 0.;
+    };
+    let coverage =
+        mask.iter().filter(|&&value| value >= 0).count() as f32 / mask.len().max(1) as f32;
+    req.scene_features
+        .get(view)
+        .map_or(coverage, |scene| {
+            coverage.min(if scene.water_observability > 0. {
+                scene.water_observability.clamp(0., 1.)
+            } else {
+                1.
+            })
+        })
+        .clamp(0., 1.)
+}
+
+fn observed_water_confidence(req: &SearchRequest, view: usize) -> f32 {
+    req.scene_features.get(view).map_or(1., |scene| {
+        scene
+            .water_confidence
+            .max(scene.shoreline_confidence)
+            .max(scene.water_visible)
+            .clamp(0., 1.)
+    })
+}
+
+pub(super) fn gaussian_similarity(a: f32, b: f32, sigma: f32) -> f32 {
+    (-0.5 * ((a - b) / sigma.max(0.001)).powi(2)).exp()
+}
+
+pub(super) fn viewpoint_coherence(poses: &[pose::Pose], separation: Option<f32>) -> f32 {
+    if poses.len() < 2 {
+        return 0.5;
+    }
+
+    let mut scores = Vec::new();
+    for (i, a) in poses.iter().enumerate() {
+        for b in &poses[..i] {
+            let gap = (distance_sq(a.point(), b.point()) as f32).sqrt();
+            scores.push(
+                if let Some(expected) = separation.filter(|_| poses.len() == 2) {
+                    gaussian_similarity(gap, expected, 64.)
+                } else {
+                    (-gap / 512.).exp()
+                },
+            );
+        }
+    }
+    scores.iter().sum::<f32>() / scores.len().max(1) as f32
+}
+
+pub(super) fn combined_score(
+    biome: f32,
+    relief: f32,
+    water: f32,
+    vegetation: f32,
+    skyline: f32,
+    joint: f32,
+    consistency: f32,
+    relief_confidence: f32,
+    water_confidence: f32,
+    vegetation_confidence: f32,
+    multi_view_confidence: f32,
+) -> f32 {
+    let weights = [
+        0.15,
+        0.20 * relief_confidence.clamp(0., 1.),
+        0.16 * water_confidence.clamp(0., 1.),
+        0.17 * vegetation_confidence.clamp(0., 1.),
+        0.12,
+        0.10 * multi_view_confidence.clamp(0., 1.),
+        0.10 * multi_view_confidence.clamp(0., 1.),
+    ];
+    let values = [
+        biome,
+        relief,
+        water,
+        vegetation,
+        skyline,
+        joint,
+        consistency,
+    ];
+    weights
+        .iter()
+        .zip(values)
+        .map(|(weight, value)| weight * value.clamp(0., 1.))
+        .sum::<f32>()
+        / weights.iter().sum::<f32>().max(0.001)
 }
 
 fn shape(obs: &[Option<f32>], curve: &[Option<f32>]) -> f32 {
@@ -257,7 +420,7 @@ fn project(
     p: pose::Pose,
     center: Point,
     h: &[f32],
-) -> (Option<f32>, Vec<(f32, f32)>) {
+) -> (Option<f32>, Vec<(f32, f32)>, f32) {
     let ox = (p.x - center.x) as f32;
     let oz = (p.z - center.z) as f32;
     let height = |x: f32, z: f32| {
@@ -268,12 +431,10 @@ fn project(
     let aspect = req.aspects.get(i).copied().unwrap_or(1.9);
     let (s, c) = (p.pitch as f32).to_radians().sin_cos();
     let (sy, cy) = (p.yaw as f32).to_radians().sin_cos();
-    let mask = req
-        .water_masks
-        .get(i)
-        .filter(|m| m.iter().filter(|&&v| v == 1).count() >= 3);
-    let mut tp = 0;
-    let mut fp = 0;
+    let mask = req.water_masks.get(i).filter(|m| m.iter().any(|&v| v >= 0));
+    let mut true_positive = 0;
+    let mut false_positive = 0;
+    let mut false_negative = 0;
     let mut observed = 0;
     let mut peaks = Vec::new();
     for col in 0..24 {
@@ -284,33 +445,34 @@ fn project(
                 if v < 0 {
                     continue;
                 }
-                observed += i32::from(v == 1);
+                observed += 1;
                 let down = ((row as f32 + 0.5) / 8. - 1.) * f;
                 let forward = c - down * s;
                 let dy = down * c + s;
-                if dy <= 0. {
-                    continue;
-                }
-                let scale = (eye - 62.) / dy;
-                let dx = (-sy * forward - cy * u) * scale;
-                let dz = (cy * forward - sy * u) * scale;
-                let d = dx.hypot(dz);
-                if d > 192.
-                    || !wet_at(ox + dx, oz + dz).unwrap_or_else(|| height(ox + dx, oz + dz) <= 62.)
-                {
-                    continue;
-                }
-                let steps = (d / 4.).ceil() as i32;
-                let clear = (1..steps).all(|k| {
-                    let t = k as f32 / steps as f32;
-                    height(ox + t * dx, oz + t * dz) < eye + (62. - eye) * t
-                });
-                if clear {
-                    if v == 1 {
-                        tp += 1;
-                    } else {
-                        fp += 1;
+                let mut predicted_water = false;
+                if dy > 0. && eye > 62. {
+                    let scale = (eye - 62.) / dy;
+                    let dx = (-sy * forward - cy * u) * scale;
+                    let dz = (cy * forward - sy * u) * scale;
+                    let d = dx.hypot(dz);
+                    if d > 0.
+                        && d <= 192.
+                        && wet_at(ox + dx, oz + dz)
+                            .unwrap_or_else(|| height(ox + dx, oz + dz) <= 62.)
+                    {
+                        let steps = (d / 4.).ceil() as i32;
+                        predicted_water = (1..steps).all(|k| {
+                            let t = k as f32 / steps as f32;
+                            height(ox + t * dx, oz + t * dz) < eye + (62. - eye) * t
+                        });
                     }
+                }
+                if predicted_water && v == 1 {
+                    true_positive += 1;
+                } else if predicted_water {
+                    false_positive += 1;
+                } else if v == 1 {
+                    false_negative += 1;
                 }
             }
         }
@@ -344,8 +506,43 @@ fn project(
             peaks.push(point);
         }
     }
-    let water = (observed >= 3).then(|| 2. * tp as f32 / (observed + tp + fp) as f32);
-    (water, peaks)
+    let water = (observed >= 3).then(|| {
+        let denominator = 2 * true_positive + false_positive + false_negative;
+        if denominator == 0 {
+            1.
+        } else {
+            2. * true_positive as f32 / denominator as f32
+        }
+    });
+    (water, peaks, water_observability(req, i))
+}
+
+pub(super) fn waterline_match(
+    req: &SearchRequest,
+    center: Point,
+    poses: &[pose::Pose],
+    raw: &[f32],
+    engine: &pose::Engine,
+) -> Option<(f32, f32)> {
+    let mut score_sum = 0.;
+    let mut confidence_sum = 0.;
+    for (view, &camera) in poses.iter().enumerate() {
+        let source_view = engine.source_index(view);
+        let observed_water = observed_water_confidence(req, source_view);
+        if observed_water <= 0. {
+            continue;
+        }
+        let (score, _, confidence) = project(|_, _| None, req, source_view, camera, center, raw);
+        if let Some(score) = score {
+            let weight = confidence * observed_water;
+            score_sum += score * weight;
+            confidence_sum += weight;
+        }
+    }
+    (confidence_sum > 0.05).then_some((
+        score_sum / confidence_sum,
+        confidence_sum / poses.len().max(1) as f32,
+    ))
 }
 
 fn pair(a: &Hypothesis, b: &Hypothesis, req: &SearchRequest) -> f32 {
@@ -356,43 +553,63 @@ fn pair(a: &Hypothesis, b: &Hypothesis, req: &SearchRequest) -> f32 {
     // Only compare landmarks in overlapping frusta. Distinct views can
     // legitimately contain no shared peaks.
     let yaw = ((a.pose.yaw - b.pose.yaw + 180).rem_euclid(360) - 180).abs();
-    let spatial = ((gap - 96.) / 85.).clamp(0., 1.);
+    let spatial = (gap / 512.).clamp(0., 1.);
     if yaw > 65 || a.peaks.is_empty() || b.peaks.is_empty() {
-        return spatial;
+        return 0.1 * spatial;
     }
     let closest = a
         .peaks
         .iter()
         .flat_map(|&(x, z)| b.peaks.iter().map(move |&(u, v)| (x - u).hypot(z - v)))
         .fold(f32::INFINITY, f32::min);
-    0.5 * spatial + 0.5 * ((closest - 12.) / 64.).clamp(0., 1.)
+    0.15 * spatial + 0.85 * ((closest - 12.) / 64.).clamp(0., 1.)
 }
 
 // Bounded joint assignment over multiple plausible cameras per view.
-fn choose(rows: &[Vec<Hypothesis>], req: &SearchRequest) -> (Vec<usize>, f32) {
+fn choose(
+    rows: &[Vec<Hypothesis>],
+    req: &SearchRequest,
+    engine: &pose::Engine,
+) -> (Vec<usize>, f32) {
     let mut beam = vec![(0f32, 0f32, Vec::<usize>::new())];
     let n = rows.len();
-    let pairs = (n * (n - 1) / 2).max(1) as f32;
-    for row in rows {
+    let view_weights: Vec<_> = (0..n)
+        .map(|i| {
+            let source = engine.source_index(i);
+            skyline_confidence(req, source)
+                .max(water_observability(req, source) * observed_water_confidence(req, source))
+        })
+        .collect();
+    let total_view_weight = view_weights.iter().sum::<f32>().max(0.001);
+    let mut total_pair_weight = 0.;
+    for i in 0..n {
+        for j in i + 1..n {
+            total_pair_weight += view_weights[i].min(view_weights[j]);
+        }
+    }
+    total_pair_weight = total_pair_weight.max(0.001);
+    for (view, row) in rows.iter().enumerate() {
         let mut next = Vec::new();
         for (cost, penalty, ids) in beam {
             for (j, h) in row.iter().enumerate() {
                 let extra = ids
                     .iter()
                     .enumerate()
-                    .map(|(i, &id)| pair(&rows[i][id], h, req))
-                    .sum::<f32>()
-                    / pairs;
+                    .map(|(i, &id)| {
+                        pair(&rows[i][id], h, req) * view_weights[i].min(view_weights[view])
+                            / total_pair_weight
+                    })
+                    .sum::<f32>();
                 let mut path = ids.clone();
                 path.push(j);
                 next.push((
-                    cost + h.cost / n as f32 + 0.15 * extra,
+                    cost + h.cost * view_weights[view] / total_view_weight + 0.15 * extra,
                     penalty + extra,
                     path,
                 ));
             }
         }
-        next.sort_by(|a, b| a.0.total_cmp(&b.0));
+        next.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
         next.truncate(64);
         beam = next;
     }
@@ -421,6 +638,7 @@ fn fit(
     if let Some(worker) = java {
         let mut points = std::collections::BTreeSet::new();
         for (i, poses) in samples.iter().enumerate() {
+            let source_view = engine.source_index(i);
             for &p in poses {
                 project(
                     |x, z| {
@@ -428,7 +646,7 @@ fn fit(
                         Some(false)
                     },
                     req,
-                    i,
+                    source_view,
                     p,
                     center,
                     raw,
@@ -441,51 +659,108 @@ fn fit(
     }
     let mut rows = Vec::new();
     for (i, poses) in samples.into_iter().enumerate() {
+        let source_view = engine.source_index(i);
         let mut row = Vec::new();
         for p in poses {
             let curve = engine.curve(&surface, center, i, p);
-            let error = 0.7 * p.error + 0.3 * shape(&req.photo_profiles[i], &curve);
+            let error = 0.7 * p.error + 0.3 * shape(&req.photo_profiles[source_view], &curve);
             let sky = 1. / (1. + (error.to_degrees() / 3.).powi(2));
-            let (water, peaks) = project(
+            let (water, peaks, water_confidence) = project(
                 |x, z| exact.get(&key(x, z)).copied(),
                 req,
-                i,
+                source_view,
                 p,
                 center,
                 raw,
             );
-            let cost = 0.55 * (1. - sky) + water.map_or(0., |w| 0.30 * (1. - w));
+            let skyline_confidence = skyline_confidence(req, source_view);
+            let skyline_weight = 0.65 * skyline_confidence;
+            let water_weight = if water.is_some() {
+                0.35 * water_confidence * observed_water_confidence(req, source_view)
+            } else {
+                0.
+            };
+            let cost = (skyline_weight * (1. - sky) + water_weight * water.map_or(0., |w| 1. - w))
+                / (skyline_weight + water_weight).max(0.001);
             row.push(Hypothesis {
                 pose: p,
                 curve,
                 sky,
+                skyline_confidence,
                 water,
+                water_confidence,
                 cost,
                 peaks,
             });
         }
-        row.sort_by(|a, b| a.cost.total_cmp(&b.cost));
+        row.sort_by(|a, b| {
+            a.cost
+                .total_cmp(&b.cost)
+                .then_with(|| a.pose.x.cmp(&b.pose.x))
+                .then_with(|| a.pose.z.cmp(&b.pose.z))
+                .then_with(|| a.pose.yaw.cmp(&b.pose.yaw))
+                .then_with(|| a.pose.pitch.cmp(&b.pose.pitch))
+        });
         row.truncate(12);
         if row.is_empty() {
             return Err("No camera inside the selected quadrants.".into());
         }
         rows.push(row);
     }
-    let (ids, penalty) = choose(&rows, req);
+    let (ids, penalty) = choose(&rows, req, engine);
     let selected: Vec<_> = ids.iter().enumerate().map(|(i, &j)| &rows[i][j]).collect();
     let poses: Vec<_> = selected.iter().map(|s| s.pose).collect();
     let previews = selected.iter().map(|s| s.curve.clone()).collect();
-    let wet: Vec<_> = selected.iter().filter_map(|s| s.water).collect();
-    let water = (!wet.is_empty()).then(|| wet.iter().sum::<f32>() / wet.len() as f32);
-    let sky = 0.75 * selected.iter().map(|s| s.sky).sum::<f32>() / selected.len() as f32
-        + 0.25 * selected.iter().map(|s| s.sky).fold(1., f32::min);
+    let (sky_sum, sky_weight, water_sum, water_weight) =
+        selected
+            .iter()
+            .fold((0., 0., 0., 0.), |(ss, sw, ws, ww), s| {
+                let water_weight = if s.water.is_some() {
+                    s.water_confidence
+                } else {
+                    0.
+                };
+                (
+                    ss + s.sky * s.skyline_confidence,
+                    sw + s.skyline_confidence,
+                    ws + s.water.unwrap_or_default() * water_weight,
+                    ww + water_weight,
+                )
+            });
+    let water = (water_weight > 0.05).then_some(water_sum / water_weight.max(0.001));
+    let skyline_fit = sky_sum / sky_weight.max(0.001);
+    let (framing_sum, framing_weight) =
+        selected
+            .iter()
+            .enumerate()
+            .fold((0., 0.), |(sum, weight), (view, hypothesis)| {
+                let source_view = engine.source_index(view);
+                let Some(scene) = req.scene_features.get(source_view) else {
+                    return (sum, weight);
+                };
+                let confidence = scene.horizon_confidence.clamp(0., 1.);
+                (
+                    sum + gaussian_similarity(
+                        (hypothesis.pose.pitch as f32).to_radians(),
+                        scene.theta_img,
+                        12f32.to_radians(),
+                    ) * confidence,
+                    weight + confidence,
+                )
+            });
+    let sky = if framing_weight > 0. {
+        0.85 * skyline_fit + 0.15 * framing_sum / framing_weight
+    } else {
+        skyline_fit
+    };
     let start = Point {
         x: center.x - 384,
         z: center.z - 384,
     };
     let grid = sample_biomes(seed, version, start, 32, 25)?;
-    let mismatch = (scene::sectors(req, &poses, &grid, 25, start, 32) / 0.024).clamp(0., 1.);
-    let biome = 0.65 * entry.quality as f32 / 1_000_000. + 0.35 * (1. - mismatch);
+    let detail = scene::detail_costs(req, &poses, &grid, 25, start, 32);
+    let vegetation_mismatch = ((detail.vegetation + detail.surface) / 0.024).clamp(0., 1.);
+    let biome = entry.quality as f32 / 1_000_000.;
     let biome = if let Some(clue) = req.photo_coast {
         let coast = sample_biomes(
             seed,
@@ -501,87 +776,89 @@ fn fit(
     } else {
         biome
     };
-    let joint = 1. - penalty;
-    let mut observed_relief = 0f32;
-    let mut observed_water = 0f32;
-    let mut observed_vegetation = 0f32;
-    let mut observed_consistency = 0f32;
-    let mut observed_build_mask = 0f32;
-    let mut observed_count = 0f32;
-    for scene in &req.scene_features {
-        observed_relief += scene.elevation_contrast * 0.35
-            + scene.relief_undulating * 0.30
-            + scene.relief_steep * 0.25
-            + scene.cliff_ridge * 0.10;
-        observed_water += scene.water_confidence * 0.45
-            + scene.shoreline_confidence * 0.35
-            + scene.water_visible * 0.20;
-        observed_vegetation += scene.foliage_swamp * 0.35
-            + scene.foliage_forest * 0.30
-            + scene.foliage_taiga * 0.25
-            + scene.surface_grass * 0.10;
-        observed_build_mask += scene.build_mask_confidence;
-        observed_count += 1.;
-    }
-    if observed_count > 0. {
-        observed_relief /= observed_count;
-        observed_water /= observed_count;
-        observed_vegetation /= observed_count;
-        observed_build_mask /= observed_count;
-    }
-    if req.scene_features.len() > 1 {
-        let mut comparisons = 0.;
-        for (i, a) in req.scene_features.iter().enumerate() {
-            for b in &req.scene_features[i + 1..] {
-                let da = (a.elevation_contrast - b.elevation_contrast).abs();
-                let dw = (a.water_confidence - b.water_confidence).abs();
-                let dv = (a.foliage_swamp - b.foliage_swamp).abs()
-                    + (a.foliage_forest - b.foliage_forest).abs()
-                    + (a.foliage_taiga - b.foliage_taiga).abs();
-                observed_consistency += 1. - ((da + dw + dv / 3.).clamp(0., 1.));
-                comparisons += 1.;
-            }
-        }
-        if comparisons > 0. {
-            observed_consistency /= comparisons;
-        }
-    } else if observed_count > 0. {
-        observed_consistency = 1.;
-    }
-    let mut high = f32::NEG_INFINITY;
-    let mut low = f32::INFINITY;
-    for &height in raw {
-        high = high.max(height);
-        low = low.min(height);
-    }
-    let candidate_relief = ((high - low) / 95.).clamp(0., 1.);
-    let relief_elevation_score = 1. - (candidate_relief - observed_relief).abs();
-    let waterline_shore_score = if observed_water > 0. {
-        water.map_or(observed_water * 0.25, |w| 1. - (w - observed_water).abs())
+    let has_multiple_views = poses.len() > 1;
+    let joint = if has_multiple_views {
+        viewpoint_coherence(&poses, req.separation)
     } else {
-        1.
+        0.5
     };
-    let mut biome_vegetation = 0f32;
-    for &id in &grid {
-        biome_vegetation += match id {
-            6 | 184 => observed_vegetation * 0.35,
-            4 | 27 | 29 | 132 | 155 => observed_vegetation * 0.30,
-            5 | 30 | 32 | 33 | 160 => observed_vegetation * 0.25,
-            _ => 0.,
+    let multi_clip_consistency_score = if has_multiple_views {
+        (1. - penalty).clamp(0., 1.)
+    } else {
+        0.5
+    };
+    let mut observed_relief = 0f32;
+    let mut relief_weight = 0f32;
+    let mut shoreline_weight = 0f32;
+    let mut surface_weight = 0f32;
+    let mut feature_frames = 0f32;
+    for view in 0..selected.len() {
+        let Some(scene) = req.scene_features.get(engine.source_index(view)) else {
+            continue;
         };
+        feature_frames += 1.;
+        let natural_confidence =
+            (1. - 0.75 * scene.build_mask_confidence.clamp(0., 1.)).clamp(0.25, 1.);
+        let confidence = scene.relief_confidence.clamp(0., 1.) * natural_confidence;
+        let cue = scene.elevation_contrast * 0.40
+            + scene.relief_undulating * 0.25
+            + scene.relief_steep * 0.20
+            + scene.cliff_ridge * 0.15;
+        observed_relief += cue * confidence;
+        relief_weight += confidence;
+        shoreline_weight += (scene.water_observability
+            * scene.shoreline_confidence.max(scene.water_confidence))
+        .clamp(0., 1.);
+        surface_weight += scene.surface_confidence.clamp(0., 1.) * natural_confidence;
     }
-    let surface_vegetation_score = ((biome_vegetation / grid.len().max(1) as f32 * 10.)
-        * (1. - observed_build_mask * 0.50))
-        .clamp(0., 1.);
-    let multi_clip_consistency_score = observed_consistency.clamp(0., 1.);
-    let total_score = (0.20 * biome
-        + 0.25 * relief_elevation_score
-        + 0.20 * waterline_shore_score
-        + 0.20 * surface_vegetation_score
-        + 0.10 * sky
-        + 0.05 * joint)
-        .clamp(0., 1.);
-    let score = 1. - total_score;
+    if req.scene_features.is_empty() && !req.photo_relief.is_empty() {
+        observed_relief = req.photo_relief.iter().sum::<f32>() / req.photo_relief.len() as f32;
+        relief_weight = req.photo_relief.len() as f32;
+    }
+    if relief_weight > 0. {
+        observed_relief /= relief_weight;
+    }
+    let mut sorted_heights = raw.to_vec();
+    sorted_heights.sort_by(f32::total_cmp);
+    let low = sorted_heights[sorted_heights.len() / 10];
+    let high = sorted_heights[sorted_heights.len() * 9 / 10];
+    let candidate_relief = ((high - low) / 96.).clamp(0., 1.);
+    let relief_elevation_score = if relief_weight > 0. {
+        gaussian_similarity(candidate_relief, observed_relief, 0.24)
+    } else {
+        0.5
+    };
+    let waterline_shore_score = water.unwrap_or(0.5);
+    let surface_vegetation_score = if surface_weight > 0. {
+        (1. - vegetation_mismatch).clamp(0., 1.)
+    } else {
+        0.5
+    };
+    let frame_count = feature_frames.max(1.);
+    let relief_reliability = (relief_weight / frame_count).clamp(0., 1.);
+    let shoreline_reliability = if feature_frames == 0. {
+        (water_weight / selected.len().max(1) as f32).clamp(0., 1.)
+    } else {
+        (shoreline_weight / frame_count).clamp(0., 1.)
+    };
+    let surface_reliability = if feature_frames == 0. && !req.features.is_empty() {
+        1.
+    } else {
+        (surface_weight / frame_count).clamp(0., 1.)
+    };
+    let total_score = combined_score(
+        biome,
+        relief_elevation_score,
+        waterline_shore_score,
+        surface_vegetation_score,
+        sky,
+        joint,
+        multi_clip_consistency_score,
+        relief_reliability,
+        shoreline_reliability,
+        surface_reliability,
+        if has_multiple_views { 1. } else { 0. },
+    );
     let source = if req.vanilla {
         "Java base noise"
     } else {
@@ -593,14 +870,18 @@ fn fit(
         distance_from_center: (center.x as f64).hypot(center.z as f64).round() as u32,
         nearby_position: None,
         nearby_distance: None,
-        terrain_fit: Some(format!("{source} · {:.1}/100 fit", 100. * score)),
-        rank_score: Some(1. - score),
+        terrain_fit: Some(format!("{source} · {:.1}/100 fit", 100. * total_score)),
+        rank_score: Some(total_score),
         climate_loss: 0.,
         signals: Some(Signals {
             biome,
             water,
             skyline: sky,
             joint,
+            relief_confidence: relief_reliability,
+            waterline_confidence: shoreline_reliability,
+            surface_confidence: surface_reliability,
+            multi_view_confidence: if has_multiple_views { 1. } else { 0. },
             relief_elevation_score,
             waterline_shore_score,
             surface_vegetation_score,
@@ -699,7 +980,7 @@ fn verify(
     for candidate in out {
         if deduplicated
             .iter()
-            .any(|kept: &Candidate| distance_sq(kept.position, candidate.position) < 256 * 256)
+            .any(|kept: &Candidate| distance_sq(kept.position, candidate.position) <= 256 * 256)
         {
             continue;
         }

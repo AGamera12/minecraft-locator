@@ -505,10 +505,12 @@ window.addEventListener("DOMContentLoaded", () => {
         request.surfaces = readings.map(r=>r.surfaces);
         request.sceneFeatures = readings.map(r=>r.sceneFeatures);
         if (!readings.length) throw new Error("No usable frames. Check the skyline masks.");
+        if (request.deepSearch) {
+          request.waterMasks=readings.map(r=>r.waterMask);
+        }
         if (border && request.deepSearch) {
           if (report.labels.length !== readings.length || report.views.some(v=>!v.reading))
             throw new Error("Global verification needs a usable skyline in every frame. Review masks or remove unreadable views.");
-          request.waterMasks=readings.map(r=>r.waterMask);
         }
         request.aspects = readings.map(reading => reading.aspect);
         if (request.separation !== undefined && report.labels.length !== 2)

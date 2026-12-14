@@ -43,6 +43,7 @@ export async function analyze(image:ImageBitmap,fov:number,excluded:Set<number>)
   const range=Math.max(.001,sorted[Math.floor(sorted.length*.98)]-low);
   const size=128,area=size*size;
   const labels=new Uint8Array(area);
+  const buildMask=new Uint8Array(area);
   const near=new Float32Array(area);
   const map=document.createElement("canvas");
   map.width=size; map.height=size;
@@ -54,7 +55,9 @@ export async function analyze(image:ImageBitmap,fov:number,excluded:Set<number>)
     let id=0;
     for(let c=1;c<150;c++) if(logits[i+c*area]>logits[i+id*area])id=c;
     const d=near[i]=Math.max(0,Math.min(1,(depth[Math.floor(y*dh/size)*dw+Math.floor(x*dw/size)]-low)/range));
-    const mask=excluded.has(Math.floor(x*24/size))||y>111||(y>78&&(x<38||x>93))||obstruction.has(id);
+    const semanticBuild=obstruction.has(id);
+    buildMask[i]=semanticBuild?1:0;
+    const mask=excluded.has(Math.floor(x*24/size))||y>111||(y>78&&(x<38||x>93))||semanticBuild;
     labels[i]=mask?255:id;
     if(!mask&&id!==2){
       visible++;
@@ -81,5 +84,5 @@ export async function analyze(image:ImageBitmap,fov:number,excluded:Set<number>)
   }
   const boundary=columns.map(a=>a.length<3?null:Math.atan((1-2*a.sort((x,y)=>x-y)[Math.floor(a.length/2)])*Math.tan(fov*Math.PI/360)));
   const valid=boundary.filter(x=>x!==null).length;
-  return {boundary,map,valid,wet:wet/Math.max(1,visible),trees:trees/Math.max(1,visible),rock:rock/Math.max(1,visible)};
+  return {boundary,map,valid,wet:wet/Math.max(1,visible),trees:trees/Math.max(1,visible),rock:rock/Math.max(1,visible),buildMask};
 }
