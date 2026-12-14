@@ -84,6 +84,7 @@ export async function photoRelief(file: File, verticalFov = 95, excluded = new S
       }
     }
     const {features,surfaces,sceneFeatures}=scene(contextPixels,canvas.width,canvas.height,excluded,verticalFov,buildMask);
+    if(neural)sceneFeatures.neuralValid=neural.valid;
     if (!reading) return undefined;
     const mask=waterMask(contextPixels,canvas.width,canvas.height,reading.profile,verticalFov,buildMask);
     sceneFeatures.waterObservability=mask.filter(value=>value>=0).length/mask.length;
