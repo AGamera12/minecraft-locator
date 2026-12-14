@@ -2,26 +2,10 @@ import { usableProfile } from "./photo-relief";
 import { invoke } from "@tauri-apps/api/core";
 import { setupBiomeMap } from "./biome-map";
 import type { MapPoint } from "./biome-map";
+import { biomeAvailableInVersion, biomeUnavailableReason, biomesForDimensions, biomeRegistry } from "./biome-registry";
+import { generationBundleLabel } from "./version-bundles";
 
-export const biomes = [
-  [185, "Cherry grove"], [181, "Frozen peaks"], [180, "Jagged peaks"],
-  [9, "The End"], [41, "Small End islands"], [42, "End Midlands"], [43, "End Highlands"],
-  [8, "Nether wastes"], [170, "Soul Sand Valley"], [171, "Crimson forest"],
-  [172, "Warped forest"], [173, "Basalt deltas"],
-  [182, "Stony peaks"], [179, "Snowy slopes"], [177, "Meadow"],
-  [7, "River"], [11, "Frozen river"], [1, "Plains"], [4, "Forest"],
-  [5, "Taiga"], [29, "Dark forest"], [12, "Snowy plains"],
-  [6, "Swamp"], [184, "Mangrove swamp"], [21, "Jungle"],
-  [129, "Sunflower plains"], [140, "Ice spikes"], [168, "Bamboo jungle"], [23, "Sparse jungle"],
-  [36, "Savanna plateau"], [163, "Windswept savanna"], [165, "Eroded badlands"], [38, "Wooded badlands"],
-  [178, "Grove"], [30, "Snowy taiga"], [27, "Birch forest"], [132, "Flower forest"],
-  [32, "Old growth pine taiga"], [160, "Old growth spruce taiga"], [155, "Old growth birch forest"],
-  [3, "Windswept hills"], [34, "Windswept forest"], [131, "Windswept gravelly hills"],
-  [16, "Beach"], [25, "Stony shore"], [26, "Snowy beach"], [14, "Mushroom fields"],
-  [10, "Frozen ocean"], [24, "Deep ocean"], [44, "Warm ocean / End Barrens"], [45, "Lukewarm ocean"],
-  [46, "Cold ocean"], [48, "Deep lukewarm ocean"], [49, "Deep cold ocean"], [50, "Deep frozen ocean"],
-  [2, "Desert"], [37, "Badlands"], [35, "Savanna"], [0, "Ocean"],
-] as const;
+export const biomes = biomeRegistry.map(({ id, label }) => [id, label] as const);
 
 type PoolEntry = {x:number; z:number; quality:number};
 export type SearchMode = "normal_world" | "unstable_smp";
@@ -59,6 +43,8 @@ export interface SearchGroup {
 export interface SearchResult {
   globalPool?:PoolEntry[];
   seed: string;
+  version?:string;
+  generationBundle?:string;
   origin: MapPoint;
   size: number;
   step: number;
@@ -153,6 +139,10 @@ export function searchTitle(request: SearchRequest) {
 export function setupAreaSearch(form: HTMLFormElement, world: HTMLFormElement) {
   const primary = document.querySelector<HTMLSelectElement>("#primary-biome")!;
   const nearby = document.querySelector<HTMLSelectElement>("#nearby-biome")!;
+  const primarySearch = document.querySelector<HTMLInputElement>("#primary-biome-search")!;
+  const nearbySearch = document.querySelector<HTMLInputElement>("#nearby-biome-search")!;
+  const versionSelect = world.querySelector<HTMLSelectElement>("#versions")!;
+  const bundleBadge = world.querySelector<HTMLOutputElement>("#version-bundle")!;
   const list = document.getElementById("area-candidates")!;
   const legend = document.getElementById("map-legend")!;
   const canvas = document.querySelector<HTMLCanvasElement>("#area-map")!;
@@ -162,11 +152,49 @@ export function setupAreaSearch(form: HTMLFormElement, world: HTMLFormElement) {
   const plot = preview.querySelector("canvas")!;
   const viewButtons = document.getElementById("terrain-preview-views")!;
 
-  for (const [id, label] of biomes) {
-    const option = new Option(label, String(id), id === 7);
-    primary.add(option);
-    nearby.add(new Option(label, String(id)));
+  const dimensionBoxes = [...form.querySelectorAll<HTMLInputElement>('[name="area-dimension"]')];
+  const searchBoxes = [primarySearch, nearbySearch];
+  const biomeSelects = [primary, nearby];
+  function refreshBiomeOptions() {
+    const dimensions = new Set(dimensionBoxes.filter(box => box.checked).map(box => box.value));
+    if (!dimensions.size) dimensions.add("overworld");
+    const query = searchBoxes.map(input => input.value.trim().toLocaleLowerCase());
+    biomeSelects.forEach((select, selectIndex) => {
+      const selected = select.value;
+      const options = document.createDocumentFragment();
+      if (selectIndex !== 0) options.append(new Option("Any", ""));
+      const selectedDimensions = (["overworld", "nether", "end"] as const)
+        .filter(dimension => dimensions.has(dimension));
+      const visible = biomesForDimensions(selectedDimensions)
+        .filter(biome => String(biome.id) === selected
+          || `${biome.key} ${biome.label}`.toLocaleLowerCase().includes(query[selectIndex]));
+      for (const category of [...new Set(visible.map(biome => biome.category))]) {
+        const group = document.createElement("optgroup");
+        group.label = category;
+        for (const biome of visible.filter(entry => entry.category === category)) {
+          const unavailable = !biomeAvailableInVersion(biome,versionSelect.value);
+          const reason = biomeUnavailableReason(biome,versionSelect.value);
+          const label = unavailable ? `${biome.label} (${reason})` : biome.label;
+          const option = new Option(`● ${label}`, String(biome.id));
+          option.disabled = unavailable;
+          option.style.color = biome.color;
+          group.append(option);
+        }
+        options.append(group);
+      }
+      select.replaceChildren(options);
+      if ([...select.options].some(option => option.value === selected)) select.value = selected;
+      else if (selectIndex === 0 && select.options.length) select.selectedIndex = 0;
+    });
   }
+  function updateVersionBundle() {
+    bundleBadge.textContent = `Bundle: ${generationBundleLabel(versionSelect.value)}`;
+    refreshBiomeOptions();
+  }
+  for (const input of searchBoxes) input.addEventListener("input", refreshBiomeOptions);
+  for (const box of dimensionBoxes) box.addEventListener("change", refreshBiomeOptions);
+  versionSelect.addEventListener("change", updateVersionBundle);
+  updateVersionBundle();
   primary.value = "7";
 
   const radius = form.elements.namedItem("radius") as HTMLSelectElement;
@@ -311,11 +339,14 @@ export function setupAreaSearch(form: HTMLFormElement, world: HTMLFormElement) {
     (form.elements.namedItem("structure-anchor") as HTMLSelectElement).value =
       request.structureAnchor ? "search_center" : "candidate";
     syncRange();
+    updateVersionBundle();
   }
 
   function render(request: SearchRequest, result: SearchResult, labels: string[] = [], checkBlocks?: (index: number, x: number, z: number) => void) {
     const nearbyLabel = biomeName(request.nearby);
-    const description = `Java ${request.version} · seed ${result.seed}`;
+    const activeBundle=result.generationBundle ?? generationBundleLabel(request.version);
+    const description = `Java ${result.version ?? request.version} · ${activeBundle} · seed ${result.seed}`;
+    bundleBadge.textContent = `Bundle: ${activeBundle}`;
     const primaryLabel = biomeName(request.primary);
     if (result.tilesTotal) {
       summary.textContent = `${result.tilesDone === result.tilesTotal ? "Finished" : "Partial world scan"} · ${result.tilesDone?.toLocaleString()} of ${result.tilesTotal.toLocaleString()} tiles sampled · ${result.candidates.length} matches · ${description}`;
@@ -494,9 +525,10 @@ export function setupAreaSearch(form: HTMLFormElement, world: HTMLFormElement) {
         const exportButton=document.createElement("button");
         exportButton.type="button"; exportButton.textContent=`Export ${format.toUpperCase()}`;
         exportButton.addEventListener("click",()=>{
-          const rows=result.candidates.map(c=>({seed:c.seed ?? result.seed,dimension:c.dimension ?? request.dimension ?? "overworld",x:c.position.x,z:c.position.z,rankScore:c.rankScore,structures:c.structureMatches ?? []}));
+          const rows=result.candidates.map(c=>({seed:c.seed ?? result.seed,version:result.version ?? request.version,generationBundle:result.generationBundle ?? generationBundleLabel(request.version),dimension:c.dimension ?? request.dimension ?? "overworld",x:c.position.x,z:c.position.z,rankScore:c.rankScore,structures:c.structureMatches ?? []}));
+          const csvCell=(value:unknown)=>`"${String(value).replace(/"/g,'""')}"`;
           const content=format==="json"?JSON.stringify(rows,null,2)
-            :["seed,dimension,x,z,rankScore,structures",...rows.map(r=>[r.seed,r.dimension,r.x,r.z,r.rankScore ?? "",JSON.stringify(r.structures)].join(","))].join("\n");
+            :["seed,version,generationBundle,dimension,x,z,rankScore,structures",...rows.map(r=>[r.seed,r.version,r.generationBundle,r.dimension,r.x,r.z,r.rankScore ?? "",JSON.stringify(r.structures)].map(csvCell).join(","))].join("\n");
           const url=URL.createObjectURL(new Blob([content],{type:format==="json"?"application/json":"text/csv"}));
           const link=document.createElement("a"); link.href=url; link.download=`minecraft-locator-results.${format}`; link.click();
           URL.revokeObjectURL(url);

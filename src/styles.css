@@ -93,6 +93,21 @@ button, input:not([type="radio"]), select {
   color: var(--text);
   font: inherit;
 }
+output.version-bundle {
+  display: inline-block;
+  margin: 6px 0 0 8px;
+  padding: 2px 8px;
+  border: 1px solid #477467;
+  border-radius: 999px;
+  color: var(--accent);
+  font-size: 12px;
+}
+.biome-rule-category { margin: 8px 0; }
+.biome-rule-category h4 { margin: 0 0 5px; color: var(--muted); font-size: 12px; }
+.biome-rule-options { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 5px; }
+.biome-rule-options label { border-left: 3px solid var(--biome-color, var(--line)); padding-left: 7px; }
+.biome-rule-options label.biome-unavailable { color: var(--muted); }
+.biome-rule-search { margin: 8px 0; }
 button { justify-self: start; cursor: pointer; }
 button:not(:disabled):hover, select:hover { background: #26384b; }
 button:disabled { cursor: default; opacity: .58; }

@@ -193,7 +193,7 @@ mod tests {
     use super::*;
     #[test]
     fn fused_grid_matches_separate_samplers() {
-        for version in [12101, 12103] {
+        for version in [12006, 12103, 12111] {
             let start = Point { x: -497, z: 77 };
             let (ids, h) =
                 landscape(123, version, Dimension::Overworld, start, 64, 17, false).unwrap();

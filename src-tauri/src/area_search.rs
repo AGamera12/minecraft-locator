@@ -48,6 +48,11 @@ const RESULT_SPACING: i32 = 128;
 const MAX_RESULTS: usize = 12;
 
 unsafe extern "C" {
+    fn locator_cubiomes_version(version: i32) -> i32;
+    fn locator_biome_exists(version: i32, id: i32) -> i32;
+    fn locator_biome_generates(version: i32, id: i32) -> i32;
+    #[cfg(test)]
+    fn locator_biome_dimension(id: i32) -> i32;
     fn locator_sample_relief(
         seed: u64,
         version: i32,
@@ -196,6 +201,7 @@ pub(super) struct StructureMatch {
 #[serde(rename_all = "camelCase")]
 pub struct SearchRequest {
     seed: String,
+    #[serde(deserialize_with = "deserialize_version")]
     version: String,
     center_x: i32,
     center_z: i32,
@@ -273,6 +279,70 @@ pub struct SearchRequest {
     top_k: usize,
     #[serde(default)]
     debug_mode: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedVersion {
+    pub requested_version: String,
+    pub bundle_id: String,
+    pub bundle_label: String,
+    pub cubiomes_mc: i32,
+    #[serde(skip)]
+    version_code: i32,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum VersionInput {
+    String(String),
+    Signed(i64),
+    Unsigned(u64),
+    Float(f64),
+}
+
+fn deserialize_version<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = match VersionInput::deserialize(deserializer)? {
+        VersionInput::String(version) => version,
+        VersionInput::Signed(version) => version.to_string(),
+        VersionInput::Unsigned(version) => version.to_string(),
+        VersionInput::Float(version) => version.to_string(),
+    };
+    Ok(normalize_version(&raw))
+}
+
+fn normalize_version(version: &str) -> String {
+    match version.trim() {
+        "1204" => "1.20.4",
+        "1205" => "1.20.5",
+        "1206" => "1.20.6",
+        "121" => "1.21",
+        "1211" => "1.21.1",
+        "1212" => "1.21.2",
+        "1213" => "1.21.3",
+        "1214" => "1.21.4",
+        "1215" => "1.21.5",
+        "1216" => "1.21.6",
+        "1217" => "1.21.7",
+        "1218" => "1.21.8",
+        "1219" => "1.21.9",
+        "12101" => "1.21.1",
+        "12102" => "1.21.2",
+        "12103" => "1.21.3",
+        "12104" => "1.21.4",
+        "12105" => "1.21.5",
+        "12106" => "1.21.6",
+        "12107" => "1.21.7",
+        "12108" => "1.21.8",
+        "12109" => "1.21.9",
+        "12110" => "1.21.10",
+        "12111" => "1.21.11",
+        other => other,
+    }
+    .to_owned()
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -458,6 +528,10 @@ pub(super) fn evaluate_structures(
 #[serde(rename_all = "camelCase")]
 pub struct SearchResult {
     seed: String,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    generation_bundle: String,
     origin: Point,
     size: i32,
     step: i32,
@@ -567,12 +641,45 @@ pub async fn read_biome_tile(
     .map_err(|error| error.to_string())?
 }
 
-fn parse_version(version: &str) -> Result<i32, String> {
-    match version {
-        "1.21.1" => Ok(12101),
-        "1.21.3" => Ok(12103),
-        _ => Err("Choose Java 1.21.1 or 1.21.3 for biome search.".into()),
+pub fn resolve_version_bundle(version: &str) -> Result<ResolvedVersion, String> {
+    let requested_version = normalize_version(version);
+    let (version_code, bundle_id, bundle_label) = match requested_version.as_str() {
+        "1.20.4" | "1.20.5" | "1.20.6" => (
+            12006,
+            "bundle_1_20_4_to_1_20_6",
+            "1.20.4–1.20.6 (Cherry Grove generation)",
+        ),
+        "1.21" | "1.21.1" | "1.21.2" | "1.21.3" => (
+            12103,
+            "bundle_1_21_to_1_21_3",
+            "1.21–1.21.3 (Trial Chambers generation)",
+        ),
+        "1.21.4" | "1.21.5" | "1.21.6" | "1.21.7" | "1.21.8" | "1.21.9" | "1.21.10" | "1.21.11" => {
+            (
+                12111,
+                "bundle_1_21_4_to_1_21_11",
+                "1.21.4–1.21.11 (Pale Garden generation)",
+            )
+        }
+        _ => {
+            return Err("Choose a supported Java version from 1.20.4 through 1.21.11.".into());
+        }
+    };
+    let cubiomes_mc = unsafe { locator_cubiomes_version(version_code) };
+    if cubiomes_mc < 0 {
+        return Err("The selected Java version has no Cubiomes generator mapping.".into());
     }
+    Ok(ResolvedVersion {
+        requested_version,
+        bundle_id: bundle_id.into(),
+        bundle_label: bundle_label.into(),
+        cubiomes_mc,
+        version_code,
+    })
+}
+
+fn parse_version(version: &str) -> Result<i32, String> {
+    resolve_version_bundle(version).map(|resolved| resolved.version_code)
 }
 
 fn validate(request: &SearchRequest) -> Result<(i64, i32, Point), String> {
@@ -686,6 +793,44 @@ fn validate(request: &SearchRequest) -> Result<(i64, i32, Point), String> {
         }
     }
     let version = parse_version(&request.version)?;
+    let resolved_version = resolve_version_bundle(&request.version)?;
+    let mut biome_ids = Vec::new();
+    if request.primary >= 0 {
+        biome_ids.push(request.primary);
+    }
+    biome_ids.extend(request.nearby);
+    biome_ids.extend(request.photo_biomes.iter().copied());
+    biome_ids.extend(request.clues.iter().map(|(id, _)| *id));
+    for id in biome_ids {
+        if unsafe { locator_biome_exists(version, id) } == 0 {
+            if id == 186 {
+                let min_bundle = biome_filter::BIOMES
+                    .iter()
+                    .find(|biome| biome.id == id)
+                    .and_then(|biome| biome.min_version_bundle)
+                    .unwrap_or("Bundle 1.21.4–1.21.11");
+                return Err(format!(
+                    "Pale Garden was introduced in 1.21.4 ({min_bundle})."
+                ));
+            }
+        } else if unsafe { locator_biome_generates(version, id) } == 0 {
+            if let Some(biome) = biome_filter::BIOMES.iter().find(|biome| biome.id == id) {
+                if biome_filter::climate_tags(biome.category).is_empty() {
+                    return Err(format!(
+                        "Biome registry metadata is incomplete for {}.",
+                        biome.key
+                    ));
+                }
+                return Err(format!(
+                    "{} ({}, {:?}) is not generated in Java {}.",
+                    biome.label,
+                    biome.category,
+                    biome.dimension,
+                    resolved_version.requested_version
+                ));
+            }
+        }
+    }
     Ok((
         seed,
         version,
@@ -856,6 +1001,8 @@ fn search(request: SearchRequest) -> Result<SearchResult, String> {
     };
     Ok(SearchResult {
         seed: first.seed.clone(),
+        version: first.version.clone(),
+        generation_bundle: first.generation_bundle.clone(),
         origin: candidates
             .first()
             .map_or(first.origin, |candidate| candidate.position),
@@ -878,6 +1025,7 @@ fn search(request: SearchRequest) -> Result<SearchResult, String> {
 
 fn search_one(request: SearchRequest) -> Result<SearchResult, String> {
     let (seed, version, origin) = validate(&request)?;
+    let resolved_version = resolve_version_bundle(&request.version)?;
     let structure_anchor = request.structure_anchor.unwrap_or(Point {
         x: request.center_x,
         z: request.center_z,
@@ -1587,6 +1735,8 @@ fn search_one(request: SearchRequest) -> Result<SearchResult, String> {
     }
     Ok(SearchResult {
         seed: seed.to_string(),
+        version: resolved_version.requested_version,
+        generation_bundle: resolved_version.bundle_label,
         origin,
         size,
         step,
@@ -1657,6 +1807,110 @@ mod tests {
     use super::*;
 
     #[test]
+    fn exact_releases_resolve_to_three_cubiomes_generation_bundles() {
+        let bundle_a = ["1.20.4", "1.20.5", "1.20.6"];
+        let bundle_b = ["1.21", "1.21.1", "1.21.2", "1.21.3"];
+        let bundle_c = [
+            "1.21.4", "1.21.5", "1.21.6", "1.21.7", "1.21.8", "1.21.9", "1.21.10", "1.21.11",
+        ];
+        let mapped = |versions: &[&str]| {
+            versions
+                .iter()
+                .map(|version| resolve_version_bundle(version).unwrap().cubiomes_mc)
+                .collect::<Vec<_>>()
+        };
+        let a = mapped(&bundle_a);
+        let b = mapped(&bundle_b);
+        let c = mapped(&bundle_c);
+        assert!(a.iter().all(|version| *version == a[0]));
+        assert!(b.iter().all(|version| *version == b[0]));
+        assert!(c.iter().all(|version| *version == c[0]));
+        assert_ne!(a[0], b[0]);
+        assert_ne!(b[0], c[0]);
+        assert!(
+            bundle_a
+                .iter()
+                .chain(bundle_b.iter())
+                .all(|version| unsafe {
+                    locator_biome_exists(parse_version(version).unwrap(), 186)
+                } == 0)
+        );
+        assert!(bundle_c.iter().all(|version| unsafe {
+            locator_biome_exists(parse_version(version).unwrap(), 186)
+        } != 0));
+
+        for (alias, exact) in [
+            ("1204", "1.20.4"),
+            ("1211", "1.21.1"),
+            ("12103", "1.21.3"),
+            ("12111", "1.21.11"),
+        ] {
+            assert_eq!(normalize_version(alias), exact);
+        }
+        let numeric: SearchRequest = serde_json::from_str(
+            r#"{"seed":"0","version":12103,"centerX":0,"centerZ":0,"radius":512,"primary":7,"nearby":null,"nearbyDistance":256}"#,
+        )
+        .unwrap();
+        assert_eq!(numeric.version, "1.21.3");
+        let float_version: SearchRequest = serde_json::from_str(
+            r#"{"seed":"0","version":1.21,"centerX":0,"centerZ":0,"radius":512,"primary":7,"nearby":null,"nearbyDistance":256}"#,
+        )
+        .unwrap();
+        assert_eq!(float_version.version, "1.21");
+    }
+
+    #[test]
+    fn pale_garden_is_version_gated_and_registry_matches_cubiomes_and_frontend() {
+        let mut old: SearchRequest = serde_json::from_str(
+            r#"{"seed":"0","version":"1.21.3","centerX":0,"centerZ":0,"radius":512,"primary":186,"nearby":null,"nearbyDistance":256}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            validate(&old),
+            Err(message) if message.contains("Pale Garden was introduced in 1.21.4")
+        ));
+        old.version = "1.21.4".into();
+        assert!(validate(&old).is_ok());
+
+        let latest = parse_version("1.21.11").unwrap();
+        let frontend = include_str!("../../src/biome-registry.ts");
+        let actual = (0..=186)
+            .filter(|&id| unsafe { locator_biome_exists(latest, id) } != 0)
+            .collect::<Vec<_>>();
+        let registered = biome_filter::BIOMES
+            .iter()
+            .map(|biome| biome.id)
+            .collect::<Vec<_>>();
+        assert_eq!(registered, actual);
+        for biome in biome_filter::BIOMES {
+            assert!(!biome.key.is_empty());
+            assert!(!biome.label.is_empty());
+            assert!(!biome.category.is_empty());
+            assert!(!biome_filter::climate_tags(biome.category).is_empty());
+            let dimension = unsafe { locator_biome_dimension(biome.id) };
+            assert_eq!(dimension, biome.dimension.cubiomes(), "{}", biome.key);
+            assert!(
+                frontend.contains(&format!("id: {},", biome.id)),
+                "frontend registry is missing biome ID {}",
+                biome.id
+            );
+        }
+        assert_eq!(
+            biome_filter::BIOMES
+                .iter()
+                .find(|biome| biome.id == 186)
+                .unwrap()
+                .min_version_bundle,
+            Some("bundle_1_21_4_to_1_21_11")
+        );
+        assert_eq!(
+            unsafe { locator_biome_generates(latest, 47) },
+            0,
+            "deep warm ocean is an enum ID but is not generated"
+        );
+    }
+
+    #[test]
     fn cubiomes_structure_queries_validate_and_filter_required_or_excluded_clues() {
         let distance = unsafe {
             locator_structure_distance(123, 12103, Dimension::Overworld.cubiomes(), 7, 0, 0, 8192)
@@ -1721,6 +1975,11 @@ mod tests {
         .unwrap();
         let result = search(request).unwrap();
         assert_eq!(result.groups.len(), 4);
+        assert_eq!(result.version, "1.21.3");
+        assert_eq!(
+            result.generation_bundle,
+            "1.21–1.21.3 (Trial Chambers generation)"
+        );
         assert_eq!(
             result
                 .groups

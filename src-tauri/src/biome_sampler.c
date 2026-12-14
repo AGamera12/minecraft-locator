@@ -9,17 +9,45 @@ static int quart_coordinate(int block)
     return block / 4 - (block % 4 < 0);
 }
 
+static int mc_version(int version)
+{
+    switch (version) {
+    case 12006: return MC_1_20_6;
+    case 12103: return MC_1_21_3;
+    case 12111: return MC_1_21_WD;
+    default: return MC_UNDEF;
+    }
+}
+
+int locator_cubiomes_version(int version)
+{
+    return mc_version(version);
+}
+
+int locator_biome_exists(int version, int id)
+{
+    int mc = mc_version(version);
+    return mc != MC_UNDEF && biomeExists(mc, id);
+}
+
+int locator_biome_generates(int version, int id)
+{
+    int mc = mc_version(version);
+    if (mc == MC_UNDEF || !biomeExists(mc, id)) return 0;
+    return getDimension(id) == DIM_OVERWORLD ? isOverworld(mc, id) : 1;
+}
+
+int locator_biome_dimension(int id)
+{
+    return getDimension(id);
+}
+
 int locator_sample_biomes(uint64_t seed, int version, int dimension, int x, int z,
                           int stride, int size, int *out)
 {
     Generator generator;
-    int mc;
-    switch (version) {
-        case 12101: mc = MC_1_21_1; break;
-        case 12103: mc = MC_1_21_3; break;
-        default: return -1;
-    }
-
+    int mc = mc_version(version);
+    if (mc == MC_UNDEF) return -1;
     if (dimension < DIM_NETHER || dimension > DIM_END) return -1;
     setupGenerator(&generator, mc, 0);
     applySeed(&generator, dimension, seed);
@@ -41,8 +69,7 @@ int locator_sample_biomes(uint64_t seed, int version, int dimension, int x, int 
                 biome = getBiomeAt(&generator, 16, bx >> 4, 0, bz >> 4);
             }
             if (biome < 0) return -1;
-            out[row * size + col] =
-                (biome == dripstone_caves || biome == lush_caves || biome == deep_dark) ? 255 : biome;
+            out[row * size + col] = biome;
         }
     }
     return 0;
@@ -51,7 +78,8 @@ int locator_sample_biomes(uint64_t seed, int version, int dimension, int x, int 
 int locator_sample_relief(uint64_t seed, int version, int dimension, int x, int z,
                           int size, int stride, float *out)
 {
-    int mc = version == 12101 ? MC_1_21_1 : MC_1_21_3;
+    int mc = mc_version(version);
+    if (mc == MC_UNDEF) return -1;
     Generator generator;
     setupGenerator(&generator, mc, 0);
     if (dimension != DIM_OVERWORLD) {
@@ -77,7 +105,8 @@ int locator_landscape_rows(uint64_t seed, int version, int dimension, int x, int
                            int width, int rows, int *ids, float *heights)
 {
     Generator g;
-    int mc = version == 12101 ? MC_1_21_1 : MC_1_21_3;
+    int mc = mc_version(version);
+    if (mc == MC_UNDEF) return -1;
     setupGenerator(&g, mc, 0);
     if (dimension < DIM_NETHER || dimension > DIM_END) return -1;
     applySeed(&g, dimension, seed);
@@ -100,7 +129,7 @@ int locator_landscape_rows(uint64_t seed, int version, int dimension, int x, int
                     : getBiomeAt(&g, 16, bx >> 4, 0, bz >> 4);
             }
             if (id < 0) return -1;
-            ids[j*width+i] = (id == dripstone_caves || id == lush_caves || id == deep_dark) ? 255 : id;
+            ids[j*width+i] = id;
         }
     }
     return 0;
@@ -137,7 +166,7 @@ static int64_t distance_squared(int x1, int z1, int x2, int z2)
 int locator_structure_distance(uint64_t seed, int version, int dimension, int kind,
                                int x, int z, int radius)
 {
-    int mc = version == 12101 ? MC_1_21_1 : version == 12103 ? MC_1_21_3 : MC_UNDEF;
+    int mc = mc_version(version);
     if (mc == MC_UNDEF || dimension < DIM_NETHER || dimension > DIM_END ||
         radius < 0 || radius > 8192)
         return -2;

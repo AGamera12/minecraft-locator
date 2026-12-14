@@ -1,6 +1,42 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { tileAt, tileCount, tileOrder, tileOrderForRadiusBand, BORDER, DEFAULT_MAX_COORD, scanBorder, mergePins, rankVariantCandidates } from "../src/border-search.ts";
+import { biomeAvailableInVersion, biomePalette, biomeRegistry, biomeUnavailableReason, biomesForDimensions } from "../src/biome-registry.ts";
+import { generationBundleLabel, versionBundleFor, versionBundles } from "../src/version-bundles.ts";
+
+test("generation bundle choices cover exact releases and keep Pale Garden version-gated",()=>{
+  assert.equal(versionBundles.length,3);
+  assert.deepEqual(versionBundles.map(bundle=>bundle.versions.length),[8,4,3]);
+  assert.deepEqual(versionBundles.flatMap(bundle=>bundle.versions).sort(),[
+    "1.20.4","1.20.5","1.20.6","1.21","1.21.1","1.21.2","1.21.3","1.21.4",
+    "1.21.5","1.21.6","1.21.7","1.21.8","1.21.9","1.21.10","1.21.11",
+  ].sort());
+  for(const version of versionBundles[0].versions)assert.equal(versionBundleFor(version)?.id,"bundle_1_21_4_to_1_21_11");
+  for(const version of versionBundles[1].versions)assert.equal(versionBundleFor(version)?.id,"bundle_1_21_to_1_21_3");
+  for(const version of versionBundles[2].versions)assert.equal(versionBundleFor(version)?.id,"bundle_1_20_4_to_1_20_6");
+  assert.equal(generationBundleLabel("1.21.11"),"1.21.4–1.21.11 (Pale Garden generation)");
+  const paleGarden=biomeRegistry.find(biome=>biome.id===186);
+  assert.equal(paleGarden?.minBundle,versionBundleFor("1.21.11")?.id);
+  assert.equal(biomeAvailableInVersion(paleGarden,"1.21.3"),false);
+  assert.equal(biomeAvailableInVersion(paleGarden,"1.21.4"),true);
+  assert.equal(biomeUnavailableReason(paleGarden,"1.21.3"),"requires 1.21.4+");
+  assert.equal(biomeUnavailableReason(biomeRegistry.find(biome=>biome.id===47),"1.21.11"),"not generated in current Java versions");
+  assert.deepEqual(biomesForDimensions(["nether"]).map(biome=>biome.id),[8,170,171,172,173]);
+  assert.deepEqual(biomesForDimensions(["end"]).map(biome=>biome.id),[9,40,41,42,43]);
+  assert.ok(biomesForDimensions(["overworld"]).some(biome=>biome.id===186));
+});
+
+test("every registered Cubiomes biome has a dimension, category and palette color",()=>{
+  const ids=biomeRegistry.map(biome=>biome.id);
+  assert.equal(new Set(ids).size,ids.length);
+  assert.equal(new Set(biomeRegistry.map(biome=>biome.color)).size,ids.length);
+  assert.deepEqual(Object.keys(biomePalette).map(Number).sort((a,b)=>a-b),[...ids].sort((a,b)=>a-b));
+  for(const biome of biomeRegistry){
+    assert.ok(["overworld","nether","end"].includes(biome.dimension));
+    assert.ok(biome.category.length>0);
+    assert.match(biomePalette[biome.id][1],/^#[\da-f]{6}$/i);
+  }
+});
 
 test("rings interleave selected quadrants, reach edges and include distant coordinates", () => {
   for (let mask=1; mask<=15; mask++) {
