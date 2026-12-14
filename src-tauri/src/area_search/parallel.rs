@@ -1,9 +1,12 @@
 use super::*;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, OnceLock};
 
 unsafe extern "C" {
     fn locator_landscape_rows(
         seed: u64,
         version: i32,
+        dimension: i32,
         x: i32,
         z: i32,
         stride: i32,
@@ -14,6 +17,18 @@ unsafe extern "C" {
     ) -> i32;
 }
 
+type LandscapeKey = (i64, i32, i32, i32, i32, i32, i32);
+
+#[derive(Clone)]
+struct CachedLandscape {
+    key: LandscapeKey,
+    biomes: Arc<Vec<i32>>,
+    heights: Arc<Vec<f32>>,
+}
+
+static LANDSCAPE_CACHE: OnceLock<Mutex<VecDeque<CachedLandscape>>> = OnceLock::new();
+const LANDSCAPE_CACHE_TILES: usize = 8;
+
 fn workers() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).clamp(1, 8))
 }
@@ -21,10 +36,35 @@ fn workers() -> usize {
 pub(super) fn landscape(
     seed: i64,
     version: i32,
+    dimension: Dimension,
     origin: Point,
     step: i32,
     side: i32,
-) -> Result<(Vec<i32>, Vec<f32>), String> {
+    use_cache: bool,
+) -> Result<(Arc<Vec<i32>>, Arc<Vec<f32>>), String> {
+    let key = (
+        seed,
+        version,
+        dimension.cubiomes(),
+        origin.x,
+        origin.z,
+        step,
+        side,
+    );
+    if use_cache {
+        let mut entries = LANDSCAPE_CACHE
+            .get_or_init(|| Mutex::new(VecDeque::new()))
+            .lock()
+            .map_err(|_| "Landscape cache lock failed")?;
+        if let Some(index) = entries.iter().position(|entry| entry.key == key) {
+            let entry = entries
+                .remove(index)
+                .ok_or("Landscape cache entry disappeared")?;
+            let result = (Arc::clone(&entry.biomes), Arc::clone(&entry.heights));
+            entries.push_front(entry);
+            return Ok(result);
+        }
+    }
     let n = side as usize;
     let mut ids = vec![0; n * n];
     let mut heights = vec![0.; n * n];
@@ -42,6 +82,7 @@ pub(super) fn landscape(
                     locator_landscape_rows(
                         seed as u64,
                         version,
+                        dimension.cubiomes(),
                         origin.x,
                         origin.z + (i * rows) as i32 * step,
                         step,
@@ -60,7 +101,22 @@ pub(super) fn landscape(
         }
         check_cancel()
     })?;
-    Ok((ids, heights))
+    let biomes = Arc::new(ids);
+    let heights = Arc::new(heights);
+    if use_cache {
+        let mut entries = LANDSCAPE_CACHE
+            .get_or_init(|| Mutex::new(VecDeque::new()))
+            .lock()
+            .map_err(|_| "Landscape cache lock failed")?;
+        entries.retain(|entry| entry.key != key);
+        entries.push_front(CachedLandscape {
+            key,
+            biomes: Arc::clone(&biomes),
+            heights: Arc::clone(&heights),
+        });
+        entries.truncate(LANDSCAPE_CACHE_TILES);
+    }
+    Ok((biomes, heights))
 }
 
 type Fit = (f32, Vec<pose::Pose>, Vec<Vec<Option<f32>>>);
@@ -93,6 +149,7 @@ pub(super) fn evaluate(
                         locator_sample_relief(
                             seed as u64,
                             version,
+                            req.dimension.cubiomes(),
                             p.x,
                             p.z,
                             side,
@@ -138,14 +195,21 @@ mod tests {
     fn fused_grid_matches_separate_samplers() {
         for version in [12101, 12103] {
             let start = Point { x: -497, z: 77 };
-            let (ids, h) = landscape(123, version, start, 64, 17).unwrap();
-            assert_eq!(ids, sample_biomes(123, version, start, 64, 17).unwrap());
+            let (ids, h) =
+                landscape(123, version, Dimension::Overworld, start, 64, 17, false).unwrap();
+            assert_eq!(
+                ids.as_ref(),
+                sample_biomes(123, version, Dimension::Overworld, start, 64, 17)
+                    .unwrap()
+                    .as_slice()
+            );
             let mut reference = vec![0.; 289];
             assert_eq!(
                 unsafe {
                     locator_sample_relief(
                         123,
                         version,
+                        Dimension::Overworld.cubiomes(),
                         start.x + 512,
                         start.z + 512,
                         17,
@@ -155,7 +219,18 @@ mod tests {
                 },
                 0
             );
-            assert_eq!(h, reference);
+            assert_eq!(h.as_ref(), &reference);
         }
+    }
+
+    #[test]
+    fn optional_landscape_cache_reuses_sampled_tiles() {
+        let origin = Point { x: -128, z: 256 };
+        let first =
+            landscape(987654321, 12103, Dimension::Overworld, origin, 64, 17, true).unwrap();
+        let second =
+            landscape(987654321, 12103, Dimension::Overworld, origin, 64, 17, true).unwrap();
+        assert!(Arc::ptr_eq(&first.0, &second.0));
+        assert!(Arc::ptr_eq(&first.1, &second.1));
     }
 }

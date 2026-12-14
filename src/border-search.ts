@@ -1,4 +1,4 @@
-import type { SearchRequest, SearchResult } from "./area-search";
+import type { SearchGroup, SearchRequest, SearchResult } from "./area-search";
 
 export const BORDER = 29_999_984;
 export const DEFAULT_MAX_COORD = 12_000_000;
@@ -89,15 +89,49 @@ export function tileOrder(mask: number, maxCoord: number, mode: "normal_world" |
   return order;
 }
 
+function tileIntersectsBand(tile: ReturnType<typeof tileAt>, minimum?:number, maximum?:number) {
+  const nearX=Math.max(0,Math.abs(tile.centerX)-tile.radius);
+  const nearZ=Math.max(0,Math.abs(tile.centerZ)-tile.radius);
+  const farX=Math.abs(tile.centerX)+tile.radius;
+  const farZ=Math.abs(tile.centerZ)+tile.radius;
+  const closest=Math.hypot(nearX,nearZ);
+  const farthest=Math.hypot(farX,farZ);
+  return (minimum===undefined||farthest>=minimum) && (maximum===undefined||closest<=maximum);
+}
+
+export function tileOrderForRadiusBand(
+  mask:number,
+  maxCoord:number,
+  mode:"normal_world"|"unstable_smp",
+  minimum?:number,
+  maximum?:number,
+) {
+  const all=tileOrder(mask,maxCoord,mode);
+  if(minimum===undefined&&maximum===undefined)return all;
+  return all.filter(index=>tileIntersectsBand(
+    tileAt(mask,index,maxCoord),minimum,maximum,
+  ));
+}
+
 type Pin = SearchResult["candidates"][number];
 
+export function rankVariantCandidates(groups: SearchGroup[], limit: number) {
+  return groups.flatMap(group=>group.candidates.map(candidate=>({
+    ...candidate,seed:group.seed,dimension:group.dimension,
+  }))).sort((a,b)=>
+    (b.rankScore ?? -Infinity)-(a.rankScore ?? -Infinity)
+    || (a.nearbyDistance ?? a.distanceFromCenter)-(b.nearbyDistance ?? b.distanceFromCenter)
+    || a.position.x-b.position.x || a.position.z-b.position.z)
+    .slice(0,limit);
+}
+
 export function mergePins(existing: Pin[], incoming: Pin[], visual: boolean, limit = 48) {
-  const pins = [...existing, ...incoming.map(pin => ({
+  const pins = [...existing, ...incoming].map(pin => ({
     ...pin, distanceFromCenter: Math.round(Math.hypot(pin.position.x, pin.position.z)),
-  }))];
+  }));
   pins.sort((a,b) => (visual
     ? Number(!!b.poses?.length) - Number(!!a.poses?.length)
-      || (a.rankScore ?? Infinity) - (b.rankScore ?? Infinity)
+      || (b.rankScore ?? -Infinity) - (a.rankScore ?? -Infinity)
     : (a.nearbyDistance ?? 0) - (b.nearbyDistance ?? 0))
     || a.distanceFromCenter - b.distanceFromCenter);
   const best: Pin[] = [];
@@ -111,7 +145,14 @@ export function mergePins(existing: Pin[], incoming: Pin[], visual: boolean, lim
 }
 
 export function forgetBorder() {
-  localStorage.removeItem(KEY);
+  if(typeof localStorage.key!=="function") {
+    localStorage.removeItem(KEY);
+    return;
+  }
+  for(let index=localStorage.length-1;index>=0;index--) {
+    const key=localStorage.key(index);
+    if(key?.startsWith(KEY))localStorage.removeItem(key);
+  }
 }
 
 export async function scanBorder(request: SearchRequest,
@@ -120,12 +161,21 @@ export async function scanBorder(request: SearchRequest,
   const mask = request.quadrants ?? 15;
   const maxCoord = request.worldScanDistance ?? request.maxCoord ?? DEFAULT_MAX_COORD;
   const mode = request.searchMode ?? "normal_world";
-  const order = tileOrder(mask, maxCoord, mode);
+  const order = tileOrderForRadiusBand(mask,maxCoord,mode,request.minRadius,request.maxRadius);
   const total = order.length;
+  if(total===0) {
+    return {
+      seed:request.seed,origin:{x:0,z:0},size:1,step:1024,cells:[0],candidates:[],
+      surface:true,tilesDone:0,tilesTotal:0,
+    };
+  }
   const pooled = request.primary === -1 && request.deepSearch;
   const signature = JSON.stringify(request);
   const started = performance.now();
-  const raw = localStorage.getItem(KEY);
+  const checkpointKey=request.checkpointNamespace
+    ? `${KEY}-${request.checkpointNamespace.replace(/[^a-zA-Z0-9_-]/g,"_")}`
+    : KEY;
+  const raw = localStorage.getItem(checkpointKey);
   const saved = raw ? JSON.parse(raw) : null;
   if (saved && saved.version !== CHECKPOINT_VERSION)
     throw new Error("This scan checkpoint uses an incompatible format. Clear saved scan progress to start again.");
@@ -165,7 +215,7 @@ export async function scanBorder(request: SearchRequest,
       biomePassed: part.biomePassed == null ? undefined : (result?.biomePassed ?? 0) + part.biomePassed,
       tilesDone: done, tilesTotal: total };
     try {
-      localStorage.setItem(KEY, JSON.stringify({version:CHECKPOINT_VERSION, signature, result}));
+      localStorage.setItem(checkpointKey, JSON.stringify({version:CHECKPOINT_VERSION, signature, result}));
     } catch {
       throw new Error("Cannot write the checkpoint. Free local storage and resume from the last saved tile.");
     }

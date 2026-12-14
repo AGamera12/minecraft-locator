@@ -30,6 +30,8 @@ pub(super) struct Entry {
 fn verified_candidates_sort_by_descending_rank_score() {
     let candidate = |score, x| Candidate {
         position: Point { x, z: 0 },
+        seed: None,
+        dimension: None,
         distance_from_center: 0,
         nearby_position: None,
         nearby_distance: None,
@@ -39,6 +41,7 @@ fn verified_candidates_sort_by_descending_rank_score() {
         climate_loss: 0.,
         skyline_previews: Vec::new(),
         poses: Vec::new(),
+        structure_matches: Vec::new(),
     };
     let mut candidates = vec![candidate(0.61, 1), candidate(0.89, 2)];
     candidates.sort_by(candidate_order);
@@ -60,13 +63,16 @@ pub(super) struct ProposalScore {
     pub entry: Entry,
     pub biome_fit: f32,
     pub scene_match: f32,
+    pub structure_score: f32,
     pub mode_prior: f32,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Signals {
     pub(super) biome: f32,
+    #[serde(default)]
+    pub(super) structure_score: f32,
     pub(super) water: Option<f32>,
     pub(super) skyline: f32,
     pub(super) joint: f32,
@@ -266,9 +272,23 @@ fn run_inner(
         tiles_done: None,
         tiles_total: None,
         global_pool: None,
+        groups: Vec::new(),
     };
     if req.verify_pool {
-        result.candidates = verify(req, seed, version, input)?;
+        let mut eligible = Vec::with_capacity(input.len());
+        for &entry in input {
+            let point = Point {
+                x: entry.x,
+                z: entry.z,
+            };
+            if !point_in_radius_band(req, point) {
+                continue;
+            }
+            if evaluate_structures(req, seed, version, point)?.is_some() {
+                eligible.push(entry);
+            }
+        }
+        result.candidates = verify(req, seed, version, &eligible)?;
         result.deep_checked = input.len();
         return Ok(result);
     }
@@ -280,7 +300,15 @@ fn run_inner(
         x: origin.x - halo * step,
         z: origin.z - halo * step,
     };
-    let (grid, h) = parallel::landscape(seed, version, start, step, n)?;
+    let (grid, h) = parallel::landscape(
+        seed,
+        version,
+        req.dimension,
+        start,
+        step,
+        n,
+        req.cache_tiles,
+    )?;
     let mut tested = 0;
     let proposals = if let Some(trace) = trace.as_deref_mut() {
         scene::proposals_with_trace(
@@ -298,6 +326,19 @@ fn run_inner(
     } else {
         scene::proposals(&mut tested, req, &grid, &h, n, start, step)?
     };
+    let mut structure_preferences = std::collections::HashMap::new();
+    let mut accepted = Vec::with_capacity(proposals.len());
+    for (point, nearby, loss) in proposals {
+        if !point_in_radius_band(req, point) {
+            continue;
+        }
+        let Some((preference, matches)) = evaluate_structures(req, seed, version, point)? else {
+            continue;
+        };
+        structure_preferences.insert((point.x, point.z), (preference, matches));
+        accepted.push((point, nearby, loss));
+    }
+    let proposals = accepted;
     let required: Vec<_> = req
         .clues
         .iter()
@@ -324,11 +365,32 @@ fn run_inner(
         } else {
             0.
         };
+        let structure_score = structure_preferences
+            .get(&(p.x, p.z))
+            .map_or(0.0, |(score, _)| *score);
         let pre_prior_score = if required.len() >= 2 {
             let compactness_weight = req.pre_rerank_compactness_weight.unwrap_or(0.5);
-            compactness_weight * biome_fit + (1. - compactness_weight) * scene_match
+            let biome_scene =
+                compactness_weight * biome_fit + (1. - compactness_weight) * scene_match;
+            if req
+                .structures
+                .iter()
+                .any(|clue| clue.mode == StructureMode::Preferred)
+            {
+                0.9 * biome_scene + 0.1 * structure_score
+            } else {
+                biome_scene
+            }
         } else {
-            scene_match
+            if req
+                .structures
+                .iter()
+                .any(|clue| clue.mode == StructureMode::Preferred)
+            {
+                0.9 * scene_match + 0.1 * structure_score
+            } else {
+                scene_match
+            }
         };
         let prior = mode_prior(req.search_mode, p.x, p.z);
         let score = 0.95 * pre_prior_score + 0.05 * prior;
@@ -343,6 +405,7 @@ fn run_inner(
                 entry,
                 biome_fit,
                 scene_match,
+                structure_score,
                 mode_prior: prior,
             });
         }
@@ -1003,7 +1066,7 @@ fn fit(
         x: center.x - 384,
         z: center.z - 384,
     };
-    let grid = sample_biomes(seed, version, start, 32, 25)?;
+    let grid = sample_biomes(seed, version, req.dimension, start, 32, 25)?;
     let detail = scene::detail_costs(req, &poses, &grid, 25, start, 32);
     let vegetation_mismatch = ((detail.vegetation + detail.surface) / 0.024).clamp(0., 1.);
     let biome = entry.quality as f32 / 1_000_000.;
@@ -1011,6 +1074,7 @@ fn fit(
         let coast = sample_biomes(
             seed,
             version,
+            req.dimension,
             Point {
                 x: center.x - 128,
                 z: center.z - 128,
@@ -1092,7 +1156,7 @@ fn fit(
     } else {
         (surface_weight / frame_count).clamp(0., 1.)
     };
-    let total_score = combined_score(
+    let visual_score = combined_score(
         biome,
         relief_elevation_score,
         waterline_shore_score,
@@ -1105,6 +1169,17 @@ fn fit(
         surface_reliability,
         if has_multiple_views { 1. } else { 0. },
     );
+    let (structure_score, structure_matches) = evaluate_structures(req, seed, version, center)?
+        .ok_or_else(|| "A global finalist no longer satisfies its structure clues.".to_string())?;
+    let total_score = if req
+        .structures
+        .iter()
+        .any(|clue| clue.mode == StructureMode::Preferred)
+    {
+        0.9 * visual_score + 0.1 * structure_score
+    } else {
+        visual_score
+    };
     let source = if req.vanilla {
         "Java base noise"
     } else {
@@ -1113,14 +1188,18 @@ fn fit(
     VERIFIED.fetch_add(1, Ordering::Relaxed);
     Ok(Candidate {
         position: center,
+        seed: None,
+        dimension: None,
         distance_from_center: (center.x as f64).hypot(center.z as f64).round() as u32,
         nearby_position: None,
         nearby_distance: None,
+        structure_matches,
         terrain_fit: Some(format!("{source} · {:.1}/100 fit", 100. * total_score)),
         rank_score: Some(total_score),
         climate_loss: 0.,
         signals: Some(Signals {
             biome,
+            structure_score,
             water,
             skyline: sky,
             joint,
@@ -1194,6 +1273,7 @@ fn verify(
                             locator_sample_relief(
                                 seed as u64,
                                 version,
+                                req.dimension.cubiomes(),
                                 e.x,
                                 e.z,
                                 193,

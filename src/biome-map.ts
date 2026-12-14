@@ -1,8 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 
 export interface MapPoint { x: number; z: number }
+type MapDimension = "overworld" | "nether" | "end";
 
 export interface BiomeMap {
+  dimension?: MapDimension;
   worldScan?: boolean;
   origin: MapPoint;
   size: number;
@@ -16,6 +18,11 @@ interface MapCandidate {
 }
 
 const palette: Record<number, readonly [string, string]> = {
+  8: ["Nether wastes", "#b7473d"], 9: ["The End", "#c5bc9b"],
+  41: ["Small End islands", "#bbb19c"], 42: ["End Midlands", "#c8bea7"],
+  43: ["End Highlands", "#d0c4aa"],
+  170: ["Soul Sand Valley", "#b08e8c"], 171: ["Crimson forest", "#8c3f56"],
+  172: ["Warped forest", "#347d78"], 173: ["Basalt deltas", "#68656d"],
   0: ["Ocean", "#a9c5e1"], 1: ["Plains", "#c5d6a5"], 2: ["Desert", "#ecdbad"],
   3: ["Windswept hills", "#b9c9be"], 4: ["Forest", "#98bc9b"], 5: ["Taiga", "#85afaa"],
   6: ["Swamp", "#a2b198"], 7: ["River", "#89b2e0"], 10: ["Frozen ocean", "#c6d6e5"],
@@ -49,7 +56,7 @@ const mapColors = new Map<number, string>([
   [29, "#638b69"], [24, "#668ab5"], [37, "#dba37e"],
 ]);
 
-interface TilePosition { x: number; z: number; step: number }
+interface TilePosition { x: number; z: number; step: number; dimension?:MapDimension }
 
 interface CachedTile {
   data: BiomeMap;
@@ -57,7 +64,7 @@ interface CachedTile {
   highlighted: boolean;
 }
 
-const tileKey = ({ x, z, step }: TilePosition) => `${step}/${x}/${z}`;
+const tileKey = ({ x, z, step, dimension="overworld" }: TilePosition) => `${dimension}/${step}/${x}/${z}`;
 const number = new Intl.NumberFormat();
 
 export function mapBiomeName(id: number) {
@@ -76,6 +83,7 @@ export function setupBiomeMap(canvas: HTMLCanvasElement) {
   let zoomStep = 4;
   let mapSeed = "";
   let mapVersion = "";
+  let mapDimension:MapDimension="overworld";
   let renderFrame = 0;
   const coordinates = document.querySelector<HTMLOutputElement>("#map-coordinates")!;
   const scaleLabel = document.querySelector<HTMLOutputElement>("#map-scale")!;
@@ -152,7 +160,7 @@ export function setupBiomeMap(canvas: HTMLCanvasElement) {
     const positions: TilePosition[] = [];
     for (let z = Math.floor(Math.max(-WORLD, start.z) / span) * span; z < Math.min(WORLD, end.z); z += span) {
       for (let x = Math.floor(Math.max(-WORLD, start.x) / span) * span; x < Math.min(WORLD, end.x); x += span) {
-        positions.push({ x, z, step });
+        positions.push({ x, z, step, dimension:mapDimension });
       }
     }
     return positions;
@@ -171,7 +179,9 @@ export function setupBiomeMap(canvas: HTMLCanvasElement) {
       const key = tileKey(tile);
       pending.add(key);
       inFlight++;
-      void invoke<BiomeMap>("read_biome_tile", { seed: mapSeed, version: mapVersion, tile })
+      void invoke<BiomeMap>("read_biome_tile", {
+        seed: mapSeed, version: mapVersion, tile:{...tile,dimension:mapDimension},
+      })
         .then((data) => {
           if (current !== generation) return;
           cache.set(key, { data, highlighted: highlight.checked });
@@ -215,7 +225,7 @@ export function setupBiomeMap(canvas: HTMLCanvasElement) {
       const span = TILE_SIZE * step;
       const x = Math.floor(point.x / span) * span;
       const z = Math.floor(point.z / span) * span;
-      const tile = cache.get(tileKey({ x, z, step }));
+      const tile = cache.get(tileKey({ x, z, step, dimension:mapDimension }));
       if (tile) {
         const col = Math.floor((point.x - x) / step);
         const row = Math.floor((point.z - z) / step);
@@ -473,6 +483,7 @@ export function setupBiomeMap(canvas: HTMLCanvasElement) {
       failed.clear();
       mapSeed = seed;
       mapVersion = version;
+      mapDimension = data.dimension ?? "overworld";
       grid = data;
       candidates = markers;
       primary = clue;

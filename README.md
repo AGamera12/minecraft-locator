@@ -27,19 +27,22 @@ Searching whole quadrants
 Select World quadrants during camera setup and check whichever quadrants you want to scan (from the axes all the way to the world border, with 0 counted in the positive half).
 The scan expands outward from (0, 0) and streams candidates live. Clicking Stop search keeps everything found up to that point. A full quadrant is massive, so smaller patterns will repeat—knowing the floor Y or upper-edge direction helps narrow things down fast. If you're working with a patch that's at least 6×6, Use inner blocks lets you ignore messy outer edges during auto-detection.
 
-General Area & Biome Search
+World, Biome, and Structure Search
 
 1. Click New search → Find general area → Continue.
-2. Pick 1.21.1, enter seed 0, and skip or attach reference screenshots.
-3. Set River as your main biome, add Plains as a Nearby biome within 256 blocks, and set a 512-block radius around X 0, Z 0.
-4. Click Find areas. The map plots the sampled biomes and ranks matching locations below.
-You can pan and zoom the biome map freely (World zooms out, Fit frames your search, Go to jumps to coordinates, and Search this area starts a new scan at the map center). Searches go up to an 8,192-block radius (sampling more coarsely as the radius grows). Single-biome searches sort by distance from your center; multi-biome searches prioritize how close the matching biomes are to each other.
+2. Select Java 1.21.1 or 1.21.3, enter the primary seed, and optionally add other seeds. Select one or more dimensions for biome and structure searches.
+3. Use biome clues, optional origin-centered minimum/maximum radius bands, and quadrant filters. Structure clues support required, preferred (weighted), and excluded rules with a block radius measured from each candidate or the search center.
+4. Choose a world-scan preset or scan up to ±12,000,000 blocks (the world-border option reaches ±30,000,000). Tile/worker progress is live, scans can be paused or cancelled, and optional tile caching reuses up to eight sampled biome/height grids while refining clues.
+5. Click Find areas. Results are grouped by seed and dimension, with combined Top 10 or debug Top 60 rankings. Copy a teleport command, bookmark a coordinate, or export JSON/CSV.
+
+The vendored Cubiomes implementation evaluates structure placement and biome viability for the selected version/dimension. Structure proximity is capped at 8,192 blocks to keep exact checks bounded. Nether and End biome/structure searches are supported; screenshot terrain/height verification is currently Overworld-only.
+You can pan and zoom the biome map freely (World zooms out, Fit frames your search, Go to jumps to coordinates, and Search this area starts a new scan at the map center). Single-biome searches sort by distance from your center; multi-biome searches prioritize nearby matches.
 Use Save search on the results screen to keep your settings and coordinates in the local library (Finish without saving discards it). Reopening a saved search restores your settings, though you'll need to re-attach screenshot files manually since only filenames are stored. Going back to edit inputs clears previous results.
 
 Roadmap & Known Limitations
 
 • Area predictions currently rely on estimated surface biomes rather than full 3D terrain renders.
-• Automated landscape matching (skyline/shoreline alignment across multiple screenshots), sub-5-minute full-quadrant biome sweeps, saved waypoints, and custom world map imports are actively in progress.
+• Full 3D terrain verification in Nether/End and faster full-quadrant scans remain future work.
 
 Credits
 

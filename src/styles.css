@@ -126,6 +126,19 @@ button.primary:not(:disabled):hover { background: #a2edda; }
 .world-field, .area-form label { display: grid; align-content: start; min-width: 0; gap: 5px; }
 .world-field input, .area-form input { width: 100%; }
 #world-form > button, .area-form > p, .area-form > button { grid-column: 1 / -1; }
+#world-form textarea { width: 100%; min-height: 72px; border: 1px solid var(--control-line); border-radius: 5px; padding: 8px; background: var(--input); color: var(--text); font: inherit; }
+.area-form fieldset, #structure-picker { min-width: 0; grid-column: 1 / -1; border: 1px solid var(--line); border-radius: 5px; padding: 10px; }
+.area-form fieldset label { display: inline-flex; align-items: center; gap: 6px; margin: 3px 12px 3px 0; }
+.area-form fieldset input[type="checkbox"] { width: auto; min-height: 0; }
+.area-form fieldset small, #structure-picker small { display: block; color: var(--muted); }
+.radius-band { display: grid; grid-template-columns: repeat(auto-fit,minmax(160px,1fr)); gap: 8px; }
+.structure-clue-row { display: grid; grid-template-columns: minmax(110px,1fr) minmax(110px,1fr) minmax(100px,2fr) auto minmax(100px,1fr) auto; align-items: center; gap: 7px; margin: 8px 0; }
+.structure-clue-row input[type="range"] { min-width: 0; }
+.structure-clue-row button, .candidate-actions button, .result-actions button { min-height: 29px; padding: 3px 7px; font-size: 12px; }
+.candidate-actions, .result-actions { display: flex; flex-wrap: wrap; gap: 6px; padding-left: 1.45em; margin-top: 6px; }
+.result-groups { padding: 8px 12px; border: 1px solid var(--line); border-radius: 5px; }
+.result-groups summary { cursor: pointer; font-weight: 600; }
+.result-groups li { color: var(--muted); }
 
 #area-status { color: var(--muted); }
 #area-status:empty, #screenshot-list:empty, #area-candidates:empty { display: none; }
@@ -164,6 +177,7 @@ button.primary:not(:disabled):hover { background: #a2edda; }
   .step-nav { display: flex; flex-wrap: wrap; }
   .rail-footer { display: none; }
   .container { padding-top: 18px; }
+  .structure-clue-row { grid-template-columns: 1fr 1fr; }
 }
 
 .view { display: grid; align-content: start; gap: 14px; }
