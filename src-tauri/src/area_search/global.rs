@@ -74,6 +74,35 @@ pub(super) fn offer(heap: &mut BinaryHeap<Reverse<Entry>>, entry: Entry) {
     heap.push(Reverse(entry));
 }
 
+pub(super) fn merge_tile_candidates(
+    current: &[Entry],
+    candidates: &[Entry],
+    quota: Option<usize>,
+) -> Vec<Entry> {
+    let mut heap = BinaryHeap::with_capacity(LIMIT);
+    for &entry in current {
+        offer(&mut heap, entry);
+    }
+
+    if let Some(quota) = quota {
+        let mut selected = candidates.to_vec();
+        selected.sort_unstable_by(|a, b| b.cmp(a));
+        selected.truncate(quota);
+        for entry in selected {
+            offer(&mut heap, entry);
+        }
+    } else {
+        for &entry in candidates {
+            offer(&mut heap, entry);
+        }
+    }
+
+    heap.into_sorted_vec()
+        .into_iter()
+        .map(|entry| entry.0)
+        .collect()
+}
+
 fn compactness(grid: &[i32], n: i32, x: i32, z: i32, step: i32, r: i32, required: &[i32]) -> f32 {
     let reach = r / step;
     let mut spread = 0.;
@@ -140,6 +169,12 @@ fn run_inner(
             .water_masks
             .iter()
             .any(|m| m.len() != 384 || m.iter().any(|v| !(-1..=1).contains(v)))
+        || req
+            .global_tile_quota
+            .is_some_and(|quota| !(1..=LIMIT).contains(&quota))
+        || req
+            .fallback_skyline_weight
+            .is_some_and(|weight| !weight.is_finite() || !(0.0..=1.0).contains(&weight))
     {
         return Err("Invalid global search inputs.".into());
     }
@@ -199,10 +234,7 @@ fn run_inner(
         .collect();
     result.biome_tested = Some(tested);
     result.biome_passed = Some(proposals.len() as u64);
-    let mut heap = BinaryHeap::with_capacity(LIMIT);
-    for &e in input {
-        offer(&mut heap, e);
-    }
+    let mut scored_entries = Vec::with_capacity(proposals.len());
     for (p, _, loss) in proposals {
         let scene_match = (1. - loss as f32 / 10000.).clamp(0., 1.);
         let biome_compactness = if required.len() >= 2 {
@@ -239,9 +271,13 @@ fn run_inner(
                 mode_prior: prior,
             });
         }
-        offer(&mut heap, entry);
+        scored_entries.push(entry);
     }
-    result.global_pool = Some(heap.into_sorted_vec().into_iter().map(|e| e.0).collect());
+    result.global_pool = Some(merge_tile_candidates(
+        input,
+        &scored_entries,
+        req.global_tile_quota,
+    ));
     Ok(result)
 }
 
@@ -263,6 +299,27 @@ mod tests {
         }
         assert_eq!(h.len(), 60);
         assert_eq!(h.peek().unwrap().0.quality, 941);
+    }
+
+    #[test]
+    fn tile_quota_keeps_best_candidates_before_global_pooling() {
+        let current = [Entry {
+            quality: 800,
+            x: 0,
+            z: 0,
+        }];
+        let candidates = (0..100)
+            .map(|index| Entry {
+                quality: index,
+                x: index + 1,
+                z: 0,
+            })
+            .collect::<Vec<_>>();
+        let pool = merge_tile_candidates(&current, &candidates, Some(2));
+        assert_eq!(pool.len(), 3);
+        assert!(pool.iter().any(|entry| entry.quality == 99));
+        assert!(pool.iter().any(|entry| entry.quality == 98));
+        assert!(!pool.iter().any(|entry| entry.quality == 97));
     }
 
     #[test]
@@ -303,6 +360,27 @@ mod tests {
         assert_eq!(observed_water_confidence(&req, 0), 0.);
         req.scene_features.clear();
         assert_eq!(observed_water_confidence(&req, 0), 1.);
+    }
+
+    #[test]
+    fn fallback_skyline_weight_only_scales_neural_invalid_frames() {
+        let mut req: SearchRequest = serde_json::from_str(
+            r#"{"seed":"0","version":"1.21.3","centerX":0,"centerZ":0,"radius":512,"primary":-1,"nearby":null,"nearbyDistance":256}"#,
+        )
+        .unwrap();
+        req.photo_profiles = vec![vec![Some(0.); 24]];
+        req.scene_features = vec![SceneFeatures {
+            horizon_confidence: 0.8,
+            neural_valid: Some(0),
+            ..SceneFeatures::default()
+        }];
+        let baseline = skyline_confidence(&req, 0);
+        req.fallback_skyline_weight = Some(0.25);
+        assert!((skyline_confidence(&req, 0) - baseline * 0.25).abs() < f32::EPSILON);
+        req.scene_features[0].neural_valid = Some(16);
+        assert_eq!(skyline_confidence(&req, 0), baseline);
+        req.scene_features[0].neural_valid = None;
+        assert_eq!(skyline_confidence(&req, 0), baseline);
     }
 
     #[test]
@@ -349,7 +427,8 @@ struct Hypothesis {
 pub(super) fn skyline_confidence(req: &SearchRequest, view: usize) -> f32 {
     let profile = &req.photo_profiles[view];
     let coverage = profile.iter().flatten().count() as f32 / profile.len().max(1) as f32;
-    req.scene_features
+    let confidence = req
+        .scene_features
         .get(view)
         .map_or(coverage, |scene| {
             coverage.min(if scene.horizon_confidence > 0. {
@@ -358,7 +437,17 @@ pub(super) fn skyline_confidence(req: &SearchRequest, view: usize) -> f32 {
                 1.
             })
         })
-        .clamp(0.05, 1.)
+        .clamp(0.05, 1.);
+    if req
+        .scene_features
+        .get(view)
+        .and_then(|scene| scene.neural_valid)
+        == Some(0)
+    {
+        confidence * req.fallback_skyline_weight.unwrap_or(1.)
+    } else {
+        confidence
+    }
 }
 
 fn water_observability(req: &SearchRequest, view: usize) -> f32 {

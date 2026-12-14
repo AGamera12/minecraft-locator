@@ -54,6 +54,7 @@ export interface SearchResult {
 
 export interface SceneFeatures {
   horizonY:number; horizonConfidence:number; skyFraction:number; terrainFraction:number; thetaImg:number; cameraHeight:number;
+  neuralValid?:number;
   reliefFlat:number; reliefUndulating:number; reliefSteep:number; elevationContrast:number; reliefConfidence:number;
   cliffRidge:number; valleyBasin:number; waterVisible:number; waterConfidence:number; waterObservability:number;
   shorelineConfidence:number; buildMaskConfidence:number; surfaceConfidence:number; foliageSwamp:number;
@@ -93,6 +94,10 @@ export interface SearchRequest {
   photoCoast?: "mostly_land" | "water_surrounds";
   maxCoord?: number;
   searchMode?: SearchMode;
+  // Keep at most K best candidate pins per tile before merging into the global Top 60.
+  globalTileQuota?:number;
+  // Scale skyline confidence only for frames with neuralValid === 0.
+  fallbackSkylineWeight?:number;
 }
 
 export const searchBiomes = (request: SearchRequest) =>

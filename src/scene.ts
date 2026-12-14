@@ -78,6 +78,7 @@ export function scene(data:Uint8ClampedArray,w:number,h:number,excluded:Set<numb
     sceneFeatures:{
       horizonY:median,
       horizonConfidence,
+      neuralValid:undefined as number|undefined,
       skyFraction,
       terrainFraction,
       thetaImg:Math.atan((.5-median)*2*Math.tan(fov*Math.PI/360)),

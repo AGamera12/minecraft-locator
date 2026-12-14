@@ -139,6 +139,10 @@ pub struct SearchRequest {
     search_mode: SearchMode,
     #[serde(default)]
     scene_features: Vec<SceneFeatures>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    global_tile_quota: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fallback_skyline_weight: Option<f32>,
     #[serde(default = "default_top_k")]
     top_k: usize,
     #[serde(default)]
@@ -151,6 +155,7 @@ pub struct SearchRequest {
 pub struct SceneFeatures {
     horizon_y: f32,
     horizon_confidence: f32,
+    neural_valid: Option<u8>,
     sky_fraction: f32,
     terrain_fraction: f32,
     theta_img: f32,
@@ -215,6 +220,7 @@ impl SceneFeatures {
         normalized
             .iter()
             .all(|value| value.is_finite() && (0.0..=1.0).contains(value))
+            && self.neural_valid.is_none_or(|value| value <= 24)
             && self.theta_img.is_finite()
             && self.theta_img.abs() <= std::f32::consts::FRAC_PI_2
     }
@@ -368,6 +374,15 @@ fn validate(request: &SearchRequest) -> Result<(i64, i32, Point), String> {
         || request.scene_features.iter().any(|scene| !scene.is_valid())
     {
         return Err("Supply valid scene features for at most ten screenshots.".into());
+    }
+    if request
+        .global_tile_quota
+        .is_some_and(|quota| !(1..=60).contains(&quota))
+        || request
+            .fallback_skyline_weight
+            .is_some_and(|weight| !weight.is_finite() || !(0.0..=1.0).contains(&weight))
+    {
+        return Err("Invalid global ranking experiment settings.".into());
     }
     if !(1..=15).contains(&request.quadrants) {
         return Err("Select one or more quadrants in the search square.".into());
@@ -1184,6 +1199,8 @@ mod tests {
             max_coord: default_max_coord(),
             search_mode: SearchMode::default(),
             scene_features: vec![],
+            global_tile_quota: None,
+            fallback_skyline_weight: None,
             top_k: default_top_k(),
             debug_mode: false,
         })
@@ -1226,6 +1243,8 @@ mod tests {
             max_coord: default_max_coord(),
             search_mode: SearchMode::default(),
             scene_features: vec![],
+            global_tile_quota: None,
+            fallback_skyline_weight: None,
             top_k: default_top_k(),
             debug_mode: false,
         };
@@ -1265,6 +1284,8 @@ mod tests {
             max_coord: default_max_coord(),
             search_mode: SearchMode::default(),
             scene_features: vec![],
+            global_tile_quota: None,
+            fallback_skyline_weight: None,
             top_k: default_top_k(),
             debug_mode: false,
         })
@@ -1326,10 +1347,27 @@ mod accuracy_tests {
         assert_eq!(q.search_mode, SearchMode::NormalWorld);
         assert_eq!(q.top_k, 10);
         assert!(q.scene_features.is_empty());
+        assert_eq!(q.global_tile_quota, None);
+        assert_eq!(q.fallback_skyline_weight, None);
         assert_eq!(quadrant(Point { x: 0, z: 0 }), 8);
         assert_eq!(quadrant(Point { x: -1, z: 0 }), 4);
         assert_eq!(quadrant(Point { x: 0, z: -1 }), 2);
         assert_eq!(quadrant(Point { x: -1, z: -1 }), 1);
+    }
+
+    #[test]
+    fn global_ranking_experiment_settings_are_bounded() {
+        let mut q: SearchRequest = serde_json::from_str(
+            r#"{"seed":"0","version":"1.21.3","centerX":0,"centerZ":0,"radius":512,"primary":7,"nearby":null,"nearbyDistance":256}"#,
+        )
+        .unwrap();
+        q.global_tile_quota = Some(61);
+        assert!(validate(&q).is_err());
+        q.global_tile_quota = Some(8);
+        q.fallback_skyline_weight = Some(f32::NAN);
+        assert!(validate(&q).is_err());
+        q.fallback_skyline_weight = Some(0.25);
+        assert!(validate(&q).is_ok());
     }
 
     #[test]
@@ -1511,7 +1549,14 @@ mod accuracy_tests {
             .collect::<Vec<Vec<Option<f32>>>>();
         let scene_features = images
             .iter()
-            .map(|image| serde_json::from_value(image["sceneFeatures"].clone()).unwrap())
+            .map(|image| {
+                let mut features: SceneFeatures =
+                    serde_json::from_value(image["sceneFeatures"].clone()).unwrap();
+                features.neural_valid = image["neuralValid"]
+                    .as_u64()
+                    .map(|count| u8::try_from(count).unwrap());
+                features
+            })
             .collect::<Vec<SceneFeatures>>();
         let water_masks = images
             .iter()
@@ -1547,6 +1592,8 @@ mod accuracy_tests {
             max_coord: default_max_coord(),
             search_mode: SearchMode::NormalWorld,
             scene_features: scene_features.clone(),
+            global_tile_quota: None,
+            fallback_skyline_weight: None,
             top_k: default_top_k(),
             debug_mode: false,
         };
@@ -1764,7 +1811,14 @@ mod accuracy_tests {
             .collect::<Vec<_>>();
         let scene_features = images
             .iter()
-            .map(|image| serde_json::from_value(image["sceneFeatures"].clone()).unwrap())
+            .map(|image| {
+                let mut features: SceneFeatures =
+                    serde_json::from_value(image["sceneFeatures"].clone()).unwrap();
+                features.neural_valid = image["neuralValid"]
+                    .as_u64()
+                    .map(|count| u8::try_from(count).unwrap());
+                features
+            })
             .collect::<Vec<SceneFeatures>>();
         let water_masks = images
             .iter()
@@ -1810,6 +1864,8 @@ mod accuracy_tests {
                 max_coord: default_max_coord(),
                 search_mode: SearchMode::NormalWorld,
                 scene_features: scene_features.clone(),
+                global_tile_quota: None,
+                fallback_skyline_weight: None,
                 top_k,
                 debug_mode: top_k == 60,
             };
@@ -1933,8 +1989,17 @@ mod accuracy_tests {
             search_mode: SearchMode::NormalWorld,
             scene_features: images
                 .iter()
-                .map(|image| serde_json::from_value(image["sceneFeatures"].clone()).unwrap())
+                .map(|image| {
+                    let mut features: SceneFeatures =
+                        serde_json::from_value(image["sceneFeatures"].clone()).unwrap();
+                    features.neural_valid = image["neuralValid"]
+                        .as_u64()
+                        .map(|count| u8::try_from(count).unwrap());
+                    features
+                })
                 .collect(),
+            global_tile_quota: None,
+            fallback_skyline_weight: None,
             top_k: default_top_k(),
             debug_mode: false,
         };
@@ -2290,5 +2355,256 @@ mod accuracy_tests {
         let destination = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("target/global_target_journey.json");
         std::fs::write(destination, serde_json::to_vec_pretty(&artifact).unwrap()).unwrap();
+    }
+
+    #[test]
+    #[ignore = "90-tile quota and fallback-weight experiment; writes src-tauri/target/global_quota_experiment.json"]
+    fn fixture_global_quota_and_fallback_experiment() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests_ss");
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("feature_measurements.json")).unwrap())
+                .unwrap();
+        let fixture = std::fs::read_to_string(root.join("real_coordonates.txt")).unwrap();
+        let fields: std::collections::HashMap<_, _> = fixture
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .collect();
+        let images = metadata["images"].as_array().unwrap();
+        let target = Point {
+            x: fields["approx_target_x"].parse().unwrap(),
+            z: fields["approx_target_z"].parse().unwrap(),
+        };
+        let target_proposal = Point { x: 3456, z: 3200 };
+        let request_template = SearchRequest {
+            seed: fields["seed"].into(),
+            version: fields["version"].into(),
+            center_x: 0,
+            center_z: 0,
+            radius: 8192,
+            features: images
+                .iter()
+                .map(|image| serde_json::from_value(image["features"].clone()).unwrap())
+                .collect(),
+            surfaces: images
+                .iter()
+                .map(|image| serde_json::from_value(image["surfaces"].clone()).unwrap())
+                .collect(),
+            clues: vec![(6, 5), (5, 5), (4, 5), (2, -5)],
+            biome_radius: Some(200),
+            primary: -1,
+            nearby: None,
+            nearby_distance: 256,
+            photo_biomes: vec![],
+            photo_relief: vec![],
+            photo_profiles: images
+                .iter()
+                .map(|image| serde_json::from_value(image["profile"].clone()).unwrap())
+                .collect(),
+            photo_coast: None,
+            deep_search: true,
+            quadrants: 8,
+            fov: metadata["verticalFov"].as_f64().unwrap() as f32,
+            aspects: images
+                .iter()
+                .map(|image| image["aspect"].as_f64().unwrap() as f32)
+                .collect(),
+            vanilla: false,
+            separation: None,
+            water_masks: images
+                .iter()
+                .map(|image| serde_json::from_value(image["waterMask"].clone()).unwrap())
+                .collect(),
+            global_pool: Some(Vec::new()),
+            verify_pool: false,
+            max_coord: default_max_coord(),
+            search_mode: SearchMode::NormalWorld,
+            scene_features: images
+                .iter()
+                .map(|image| {
+                    let mut features: SceneFeatures =
+                        serde_json::from_value(image["sceneFeatures"].clone()).unwrap();
+                    features.neural_valid = image["neuralValid"]
+                        .as_u64()
+                        .map(|count| u8::try_from(count).unwrap());
+                    features
+                })
+                .collect(),
+            global_tile_quota: None,
+            fallback_skyline_weight: None,
+            top_k: 60,
+            debug_mode: true,
+        };
+        let seed = parse_seed(&request_template.seed).unwrap();
+        let version = parse_version(&request_template.version).unwrap();
+        let mut tile_candidates = Vec::<Vec<global::Entry>>::with_capacity(90);
+        let mut baseline_pool = Vec::new();
+        let scan_started = Instant::now();
+        for index in 0..90 {
+            let ring = (index as f64).sqrt().floor() as i32;
+            let offset = index - ring * ring;
+            let (tile_x, tile_z) = if offset <= ring {
+                (ring, offset)
+            } else {
+                (2 * ring - offset, ring)
+            };
+            let center = Point {
+                x: tile_x * 16_384 + 8192,
+                z: tile_z * 16_384 + 8192,
+            };
+            let mut request = request_template.clone();
+            request.center_x = center.x;
+            request.center_z = center.z;
+            request.global_pool = Some(std::mem::take(&mut baseline_pool));
+            let mut trace = global::RunTrace {
+                target,
+                tolerance: fields["tolerance_blocks"].parse().unwrap(),
+                proposals: Vec::new(),
+                entries: Vec::new(),
+                score_components: Vec::new(),
+            };
+            let result = global::run_with_trace(
+                &request,
+                seed,
+                version,
+                Point {
+                    x: center.x - request.radius,
+                    z: center.z - request.radius,
+                },
+                &mut trace,
+            )
+            .unwrap();
+            baseline_pool = result.global_pool.unwrap_or_default();
+            tile_candidates.push(trace.entries);
+        }
+        let baseline_scan_ms = scan_started.elapsed().as_secs_f64() * 1000.;
+        let target_proposal_entry = tile_candidates[0]
+            .iter()
+            .find(|entry| entry.x == target_proposal.x && entry.z == target_proposal.z)
+            .copied()
+            .expect("target-area proposal should be scored in tile (0,0)");
+
+        let mut pool_scenarios = Vec::new();
+        let mut baseline_pool_merge_ms = 0.;
+        let mut selected_quota = None::<usize>;
+        for quota in [None, Some(4), Some(8), Some(16), Some(32), Some(60)] {
+            let started = Instant::now();
+            let mut pool = Vec::new();
+            for entries in &tile_candidates {
+                pool = global::merge_tile_candidates(&pool, entries, quota);
+            }
+            let merge_ms = started.elapsed().as_secs_f64() * 1000.;
+            if quota.is_none() {
+                baseline_pool_merge_ms = merge_ms;
+            }
+            let target_rank = pool
+                .iter()
+                .position(|entry| entry.x == target_proposal.x && entry.z == target_proposal.z)
+                .map(|index| index + 1);
+            let target_tile_present = pool
+                .iter()
+                .any(|entry| (0..16_384).contains(&entry.x) && (0..16_384).contains(&entry.z));
+            let tile_entries = &tile_candidates[0];
+            let target_tile_local_rank = {
+                let mut ranked = tile_entries.clone();
+                ranked.sort_unstable_by(|a, b| b.cmp(a));
+                ranked
+                    .iter()
+                    .position(|entry| entry.x == target_proposal.x && entry.z == target_proposal.z)
+                    .map(|index| index + 1)
+            };
+            if selected_quota.is_none() && target_rank.is_some() {
+                selected_quota = quota;
+            }
+            pool_scenarios.push(serde_json::json!({
+                "perTileQuota": quota,
+                "poolSize": pool.len(),
+                "targetProposal": target_proposal,
+                "targetProposalLocalRankInTile0": target_tile_local_rank,
+                "targetProposalGlobalShortlistRank": target_rank,
+                "targetProposalInTop60": target_rank.is_some(),
+                "targetTile00RepresentedInTop60": target_tile_present,
+                "cutoffScore": pool.last().map(|entry| entry.quality as f64 / 1_000_000.),
+                "poolMergeMs": merge_ms,
+                "estimatedTotalScanMs": baseline_scan_ms + merge_ms - baseline_pool_merge_ms,
+                "estimatedRuntimeDeltaMs": merge_ms - baseline_pool_merge_ms,
+            }));
+        }
+
+        let baseline_shortlist = global::merge_tile_candidates(
+            &[],
+            &tile_candidates
+                .iter()
+                .flatten()
+                .copied()
+                .collect::<Vec<_>>(),
+            None,
+        );
+        let mut fallback_target_scores = Vec::new();
+        for weight in [1.0, 0.5, 0.1, 0.0] {
+            let mut request = request_template.clone();
+            request.verify_pool = true;
+            request.fallback_skyline_weight = Some(weight);
+            request.global_pool = Some(vec![target_proposal_entry]);
+            let candidate = global::run(&request, seed, version, Point { x: 0, z: 0 })
+                .unwrap()
+                .candidates
+                .into_iter()
+                .next()
+                .unwrap();
+            let signals = candidate.signals.as_ref().unwrap();
+            fallback_target_scores.push(serde_json::json!({
+                "fallbackSkylineWeight": weight,
+                "targetPosition": candidate.position,
+                "preRerankScore": target_proposal_entry.quality as f64 / 1_000_000.,
+                "totalScore": signals.total_score,
+                "skylineScore": signals.skyline,
+                "fallbackFrameSkylineConfidence": global::skyline_confidence(&request, 3),
+            }));
+        }
+
+        let mut reranked = Vec::new();
+        for weight in [1.0, 0.1] {
+            let mut request = request_template.clone();
+            request.verify_pool = true;
+            request.fallback_skyline_weight = Some(weight);
+            request.global_pool = Some(baseline_shortlist.clone());
+            let started = Instant::now();
+            let result = global::run(&request, seed, version, Point { x: 0, z: 0 }).unwrap();
+            let verify_ms = started.elapsed().as_secs_f64() * 1000.;
+            reranked.push(serde_json::json!({
+                "fallbackSkylineWeight": weight,
+                "verifyMs": verify_ms,
+                "top10": result.candidates.iter().take(10).map(|candidate| serde_json::json!({
+                    "position": candidate.position,
+                    "rankScore": candidate.rank_score,
+                    "skylineScore": candidate.signals.as_ref().map(|signals| signals.skyline),
+                    "totalScore": candidate.signals.as_ref().map(|signals| signals.total_score),
+                })).collect::<Vec<_>>(),
+            }));
+        }
+
+        let artifact = serde_json::json!({
+            "fixture": "tests_ss 4-frame replay, 90 tiles, ++ quadrant",
+            "approximateTarget": target,
+            "targetProposal": target_proposal,
+            "targetTile": {"tileX": 0, "tileZ": 0, "tileIndex": 0},
+            "neuralValidColumns": images.iter().map(|image| image["neuralValid"].clone()).collect::<Vec<_>>(),
+            "baselineScanMs": baseline_scan_ms,
+            "baselinePoolMergeMs": baseline_pool_merge_ms,
+            "poolScenarios": pool_scenarios,
+            "fallbackWeightAffectsPreRerankShortlist": false,
+            "fallbackWeightDoesNotChangeShortlistCutoff": true,
+            "fallbackTargetScores": fallback_target_scores,
+            "baselineAndDownweightedRerank": reranked,
+            "runtimeMethod": "One real 90-tile baseline scan; quota variants replay the captured per-tile scored proposals through the same production pool merger. Estimated total scan time replaces only measured pool-merge time; landscape generation and scoring are unchanged by quota.",
+            "selectedQuotaContainingTarget": selected_quota,
+        });
+        let destination = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/global_quota_experiment.json");
+        std::fs::write(destination, serde_json::to_vec_pretty(&artifact).unwrap()).unwrap();
+        eprintln!(
+            "GLOBAL QUOTA EXPERIMENT: {}",
+            serde_json::to_string_pretty(&artifact).unwrap()
+        );
     }
 }
