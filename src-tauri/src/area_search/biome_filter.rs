@@ -4,6 +4,8 @@ pub(super) struct Filter {
     bits: [u64; 256],
     required: u64,
     excluded: u64,
+    required_ids: Vec<(usize, i32)>,
+    excluded_ids: Vec<(usize, i32)>,
     offsets: Vec<isize>,
 }
 
@@ -13,13 +15,21 @@ impl Filter {
             bits: [0; 256],
             required: 0,
             excluded: 0,
+            required_ids: Vec::new(),
+            excluded_ids: Vec::new(),
             offsets: Vec::new(),
         };
         for (i, &(id, weight)) in clues.iter().enumerate() {
             let bit = 1u64 << i;
             match weight {
-                3 | 5 => filter.required |= bit,
-                -5 => filter.excluded |= bit,
+                3 | 5 => {
+                    filter.required |= bit;
+                    filter.required_ids.push((i, id));
+                }
+                -5 => {
+                    filter.excluded |= bit;
+                    filter.excluded_ids.push((i, id));
+                }
                 _ => continue,
             }
             filter.bits[id as usize] |= bit;
@@ -48,6 +58,39 @@ impl Filter {
             }
         }
         found & self.required == self.required
+    }
+
+    pub fn rejection_reason(&self, grid: &[i32], center: usize) -> Option<String> {
+        let mut found = 0;
+        for &offset in &self.offsets {
+            let id = grid[(center as isize + offset) as usize];
+            found |= self.bits[id as usize];
+        }
+        let excluded = self
+            .excluded_ids
+            .iter()
+            .filter_map(|&(index, id)| (found & (1u64 << index) != 0).then_some(id))
+            .collect::<Vec<_>>();
+        let missing = self
+            .required_ids
+            .iter()
+            .filter_map(|&(index, id)| (found & (1u64 << index) == 0).then_some(id))
+            .collect::<Vec<_>>();
+        if excluded.is_empty() && missing.is_empty() {
+            return None;
+        }
+        let mut reasons = Vec::new();
+        if !missing.is_empty() {
+            reasons.push(format!(
+                "missing required biome IDs {missing:?} within the configured radius"
+            ));
+        }
+        if !excluded.is_empty() {
+            reasons.push(format!(
+                "found excluded biome IDs {excluded:?} within the configured radius"
+            ));
+        }
+        Some(reasons.join("; "))
     }
 }
 
@@ -85,5 +128,9 @@ mod tests {
         let rounded_192 = Filter::new(&[(6, 5)], 192, 4, side as i32);
         assert!(exact_200.accepts(&grid, center));
         assert!(!rounded_192.accepts(&grid, center));
+        assert_eq!(
+            rounded_192.rejection_reason(&grid, center),
+            Some("missing required biome IDs [6] within the configured radius".into())
+        );
     }
 }

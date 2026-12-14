@@ -88,7 +88,7 @@ impl Default for SearchMode {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchRequest {
     seed: String,
@@ -1866,6 +1866,429 @@ mod accuracy_tests {
         });
         let destination = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("target/local_stage5_benchmark.json");
+        std::fs::write(destination, serde_json::to_vec_pretty(&artifact).unwrap()).unwrap();
+    }
+
+    #[test]
+    #[ignore = "90-tile pruning diagnostic; writes src-tauri/target/global_target_journey.json"]
+    fn fixture_global_target_tile_journey() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests_ss");
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("feature_measurements.json")).unwrap())
+                .unwrap();
+        let fixture = std::fs::read_to_string(root.join("real_coordonates.txt")).unwrap();
+        let fields: std::collections::HashMap<_, _> = fixture
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .collect();
+        let images = metadata["images"].as_array().unwrap();
+        let target = Point {
+            x: fields["approx_target_x"].parse().unwrap(),
+            z: fields["approx_target_z"].parse().unwrap(),
+        };
+        let tolerance = fields["tolerance_blocks"].parse::<i32>().unwrap();
+        let photo_profiles = images
+            .iter()
+            .map(|image| serde_json::from_value(image["profile"].clone()).unwrap())
+            .collect::<Vec<Vec<Option<f32>>>>();
+        let request_template = SearchRequest {
+            seed: fields["seed"].into(),
+            version: fields["version"].into(),
+            center_x: 0,
+            center_z: 0,
+            radius: 8192,
+            features: images
+                .iter()
+                .map(|image| serde_json::from_value(image["features"].clone()).unwrap())
+                .collect(),
+            surfaces: images
+                .iter()
+                .map(|image| serde_json::from_value(image["surfaces"].clone()).unwrap())
+                .collect(),
+            clues: vec![(6, 5), (5, 5), (4, 5), (2, -5)],
+            biome_radius: Some(200),
+            primary: -1,
+            nearby: None,
+            nearby_distance: 256,
+            photo_biomes: vec![],
+            photo_relief: vec![],
+            photo_profiles,
+            photo_coast: None,
+            deep_search: true,
+            quadrants: 8,
+            fov: metadata["verticalFov"].as_f64().unwrap() as f32,
+            aspects: images
+                .iter()
+                .map(|image| image["aspect"].as_f64().unwrap() as f32)
+                .collect(),
+            vanilla: false,
+            separation: None,
+            water_masks: images
+                .iter()
+                .map(|image| serde_json::from_value(image["waterMask"].clone()).unwrap())
+                .collect(),
+            global_pool: Some(Vec::new()),
+            verify_pool: false,
+            max_coord: default_max_coord(),
+            search_mode: SearchMode::NormalWorld,
+            scene_features: images
+                .iter()
+                .map(|image| serde_json::from_value(image["sceneFeatures"].clone()).unwrap())
+                .collect(),
+            top_k: default_top_k(),
+            debug_mode: false,
+        };
+
+        let mut pool = Vec::new();
+        let mut all_proposals = Vec::<(i32, global::Entry)>::new();
+        let mut tile_reports = std::collections::HashMap::<(i32, i32), serde_json::Value>::new();
+        let mut target_entry = None::<(i32, global::Entry)>;
+        let mut target_score_components = None::<global::ProposalScore>;
+        let mut target_proposal_trace = Vec::new();
+        let mut target_drop = None;
+        let mut tile_best = Vec::<(i32, global::Entry)>::new();
+        for index in 0..90 {
+            let ring = (index as f64).sqrt().floor() as i32;
+            let offset = index - ring * ring;
+            let (tile_x, tile_z) = if offset <= ring {
+                (ring, offset)
+            } else {
+                (2 * ring - offset, ring)
+            };
+            let center = Point {
+                x: tile_x * 16_384 + 8192,
+                z: tile_z * 16_384 + 8192,
+            };
+            let mut request = request_template.clone();
+            request.center_x = center.x;
+            request.center_z = center.z;
+            request.global_pool = Some(std::mem::take(&mut pool));
+            let mut trace = global::RunTrace {
+                target,
+                tolerance,
+                proposals: Vec::new(),
+                entries: Vec::new(),
+                score_components: Vec::new(),
+            };
+            let tile = global::run_with_trace(
+                &request,
+                parse_seed(&request.seed).unwrap(),
+                parse_version(&request.version).unwrap(),
+                Point {
+                    x: center.x - request.radius,
+                    z: center.z - request.radius,
+                },
+                &mut trace,
+            )
+            .unwrap();
+            let previous_pool = request.global_pool.as_ref().unwrap();
+            pool = tile.global_pool.unwrap_or_default();
+            let cutoff = pool.iter().min().copied();
+            let best = trace.entries.iter().max().copied();
+            if let Some(best) = best {
+                tile_best.push((index, best));
+            }
+            if target_entry.is_none() {
+                target_score_components = trace
+                    .score_components
+                    .iter()
+                    .filter(|score| {
+                        distance_sq(
+                            Point {
+                                x: score.entry.x,
+                                z: score.entry.z,
+                            },
+                            target,
+                        ) <= tolerance * tolerance
+                    })
+                    .max_by_key(|score| score.entry)
+                    .copied();
+                target_entry = target_score_components.map(|score| (index, score.entry));
+            }
+            if target_proposal_trace.is_empty() && !trace.proposals.is_empty() {
+                target_proposal_trace = trace
+                    .proposals
+                    .iter()
+                    .map(|proposal| {
+                        let score = proposal.loss.and_then(|_| {
+                            trace
+                                .score_components
+                                .iter()
+                                .find(|score| {
+                                    score.entry.x == proposal.position.x
+                                        && score.entry.z == proposal.position.z
+                                })
+                        });
+                        serde_json::json!({
+                            "position": proposal.position,
+                            "distanceFromApproxTarget": f64::from(distance_sq(proposal.position, target)).sqrt(),
+                            "biomeFilter": if proposal.biome_rejection.is_some() { "rejected" } else { "passed" },
+                            "biomeRejectionReason": proposal.biome_rejection,
+                            "sceneLoss": proposal.loss,
+                            "biomeCompactness": score.map(|score| score.biome_compactness),
+                            "sceneMatch": score.map(|score| score.scene_match),
+                            "modePrior": score.map(|score| score.mode_prior),
+                            "preRerankScore": score.map(|score| score.entry.quality as f64 / 1_000_000.),
+                        })
+                    })
+                    .collect();
+            }
+            all_proposals.extend(trace.entries.iter().copied().map(|entry| (index, entry)));
+            if target_drop.is_none() {
+                if let Some((_, entry)) = target_entry.filter(|(_, entry)| {
+                    previous_pool
+                        .iter()
+                        .any(|old| old.x == entry.x && old.z == entry.z)
+                }) {
+                    let mut simulated = std::collections::BinaryHeap::new();
+                    for &old in previous_pool {
+                        global::offer(&mut simulated, old);
+                    }
+                    for (proposal_index, &incoming) in trace.entries.iter().enumerate() {
+                        let was_retained = simulated
+                            .iter()
+                            .any(|old| old.0.x == entry.x && old.0.z == entry.z);
+                        let cutoff_before = simulated.peek().map(|old| old.0);
+                        global::offer(&mut simulated, incoming);
+                        let retained = simulated
+                            .iter()
+                            .any(|now| now.0.x == entry.x && now.0.z == entry.z);
+                        if was_retained && !retained {
+                            target_drop = Some(serde_json::json!({
+                                "tileIndex": index,
+                                "tileX": tile_x,
+                                "tileZ": tile_z,
+                                "evictedEntry": entry,
+                                "evictingProposal": incoming,
+                                "proposalOrdinalWithinTile": proposal_index + 1,
+                                "cutoffImmediatelyBefore": cutoff_before,
+                                "cutoffImmediatelyAfter": simulated.peek().map(|after| after.0),
+                                "proposalsInTile": trace.entries.len(),
+                            }));
+                            break;
+                        }
+                    }
+                }
+            }
+            if (-1..=1).contains(&tile_x) && (-1..=1).contains(&tile_z) {
+                tile_reports.insert(
+                    (tile_x, tile_z),
+                    serde_json::json!({
+                        "tileIndex": index,
+                        "tileX": tile_x,
+                        "tileZ": tile_z,
+                        "tileBounds": {
+                            "minX": tile_x * 16_384,
+                            "maxX": (tile_x + 1) * 16_384,
+                            "minZ": tile_z * 16_384,
+                            "maxZ": (tile_z + 1) * 16_384,
+                        },
+                        "coarse": {
+                            "locationsTestedAfterQuadrantAndTileBounds": tile.biome_tested,
+                            "passedRequiredBiomeFilter": tile.biome_passed,
+                            "rejectedByRequiredOrExcludedBiomeFilter": tile.biome_tested.unwrap_or(0) - tile.biome_passed.unwrap_or(0),
+                        },
+                        "localBestPreRerankEntry": best,
+                        "shortlistSizeAfterTile": pool.len(),
+                        "shortlistCutoffAfterTile": cutoff,
+                        "targetNeighborhoodProposals": target_proposal_trace,
+                        "targetNeighborhoodProposalCount": trace.proposals.len(),
+                    }),
+                );
+            }
+        }
+
+        let best_target = target_entry
+            .expect("fixture target neighborhood must produce a passing proposal")
+            .1;
+        let target_rank = 1 + all_proposals
+            .iter()
+            .filter(|(_, entry)| *entry > best_target)
+            .count();
+        let mut best_entry_by_position = std::collections::HashMap::new();
+        for (_, entry) in &all_proposals {
+            best_entry_by_position
+                .entry((entry.x, entry.z))
+                .and_modify(|best: &mut global::Entry| {
+                    if *entry > *best {
+                        *best = *entry;
+                    }
+                })
+                .or_insert(*entry);
+        }
+        let unique_rank = 1 + best_entry_by_position
+            .values()
+            .filter(|entry| **entry > best_target)
+            .count();
+        let target_tile_best = tile_best.iter().find(|(index, _)| *index == 0).copied();
+        let target_tile_rank = target_tile_best
+            .map(|(_, entry)| 1 + tile_best.iter().filter(|(_, other)| *other > entry).count());
+        let final_cutoff = pool.iter().min().copied().unwrap();
+        let mut neighbor_tiles = Vec::new();
+        for tile_z in -1..=1 {
+            for tile_x in -1..=1 {
+                let Some(mut report) = tile_reports.remove(&(tile_x, tile_z)) else {
+                    neighbor_tiles.push(serde_json::json!({
+                        "tileX": tile_x,
+                        "tileZ": tile_z,
+                        "visited": false,
+                        "schedulerRejection": if tile_x < 0 || tile_z < 0 {
+                            "Outside selected ++ quadrant"
+                        } else {
+                            "Outside first 90-tile scan prefix"
+                        }
+                    }));
+                    continue;
+                };
+                report["visited"] = serde_json::json!(true);
+                neighbor_tiles.push(report);
+            }
+        }
+
+        let mut verify_request = request_template.clone();
+        verify_request.verify_pool = true;
+        verify_request.global_pool = Some(vec![best_target]);
+        let verified_target = global::run(
+            &verify_request,
+            parse_seed(&verify_request.seed).unwrap(),
+            parse_version(&verify_request.version).unwrap(),
+            Point { x: 0, z: 0 },
+        )
+        .unwrap()
+        .candidates
+        .into_iter()
+        .next()
+        .unwrap();
+        let signal = verified_target.signals.as_ref().unwrap();
+        let target_center = Point {
+            x: best_target.x.div_euclid(4) * 4,
+            z: best_target.z.div_euclid(4) * 4,
+        };
+        let terrain_heights = parallel::evaluate(
+            &request_template,
+            parse_seed(&request_template.seed).unwrap(),
+            parse_version(&request_template.version).unwrap(),
+            &[target_center],
+            4,
+        )
+        .unwrap()
+        .pop()
+        .unwrap()
+        .heights
+        .unwrap();
+        let surface_heights = terrain_heights
+            .iter()
+            .map(|&height| height.max(62.))
+            .collect::<Vec<_>>();
+        let score_engine = pose::Engine::new(&request_template, 4);
+        let skyline_frame_scores = verified_target
+            .poses
+            .iter()
+            .enumerate()
+            .map(|(view, pose)| {
+                let source = score_engine.source_index(view);
+                let curve = score_engine.curve(&surface_heights, target_center, view, *pose);
+                let shape_error =
+                    global::shape(&request_template.photo_profiles[source], &curve);
+                let angular_error = 0.7 * pose.error + 0.3 * shape_error;
+                let score =
+                    1. / (1. + (angular_error.to_degrees() / 3.).powi(2));
+                let confidence = global::skyline_confidence(&request_template, source);
+                serde_json::json!({
+                    "frame": images[source]["name"],
+                    "sourceIndex": source,
+                    "score": score,
+                    "weightedPenalty": (1. - score) * confidence,
+                    "skylineWeight": confidence,
+                    "validPixelProfileColumns": request_template.photo_profiles[source].iter().flatten().count(),
+                    "angularErrorDegrees": angular_error.to_degrees(),
+                })
+            })
+            .collect::<Vec<_>>();
+        let skyline_denominator = skyline_frame_scores
+            .iter()
+            .map(|frame| frame["skylineWeight"].as_f64().unwrap())
+            .sum::<f64>();
+        let skyline_weighted_penalty = skyline_frame_scores
+            .iter()
+            .map(|frame| frame["weightedPenalty"].as_f64().unwrap())
+            .sum::<f64>()
+            / skyline_denominator;
+        let frame_observability = images
+            .iter()
+            .enumerate()
+            .map(|(index, image)| {
+                serde_json::json!({
+                    "name": image["name"],
+                    "neuralValidColumns": image["neuralValid"],
+                    "pixelProfileValidColumns": request_template.photo_profiles[index].iter().flatten().count(),
+                    "skylineWeight": global::skyline_confidence(&request_template, index),
+                    "horizonConfidence": request_template.scene_features[index].horizon_confidence,
+                })
+            })
+            .collect::<Vec<_>>();
+        let raw_rank = serde_json::json!({
+            "acceptedProposalOccurrencesAcross90Tiles": all_proposals.len(),
+            "uniqueCandidateCoordinatesAcross90Tiles": best_entry_by_position.len(),
+            "targetEntry": best_target,
+            "targetEntryDistanceFromApproxTarget": f64::from(distance_sq(Point {x:best_target.x,z:best_target.z}, target)).sqrt(),
+            "targetEntryRankAmongAllAcceptedProposalOccurrences": target_rank,
+            "targetEntryRankAmongUniqueCandidateCoordinatesUsingBestObservedScore": unique_rank,
+            "targetTileBestEntry": target_tile_best.map(|(_, entry)| entry),
+            "targetTileBestRankAmong90TileBestEntries": target_tile_rank,
+            "top60CutoffAtEnd": final_cutoff,
+            "targetEntryScoreAboveFinalCutoff": best_target.quality > final_cutoff.quality,
+            "targetEntryInFinalTop60": pool.iter().any(|entry| entry.x == best_target.x && entry.z == best_target.z),
+            "firstTileWhereTargetEntryWasEvicted": target_drop,
+        });
+        let artifact = serde_json::json!({
+            "targetCoordinatesInFixture": {"x": target.x, "z": target.z, "exactGroundTruthProvided": false},
+            "targetTile": {"tileX": target.x.div_euclid(16_384), "tileZ": target.z.div_euclid(16_384), "width": 16_384, "tileOrderIndex": 0},
+            "tileSearchRadius": 8192,
+            "biomeRadius": 200,
+            "biomeIds": {"swamp": 6, "taiga": 5, "forest": 4, "excludedDesert": 2},
+            "quadrant": "++",
+            "tilesScanned": 90,
+            "neighboringTiles": neighbor_tiles,
+            "targetProposalTrace": target_proposal_trace,
+            "globalRankAndPruning": raw_rank,
+            "verifiedScoresForBestTargetNeighborhoodEntry": {
+                "globalProposalScore": signal.biome,
+                "biomeCompactness": target_score_components.unwrap().biome_compactness,
+                "sceneMatch": target_score_components.unwrap().scene_match,
+                "modePrior": target_score_components.unwrap().mode_prior,
+                "skylineHorizon": signal.skyline,
+                "reliefElevation": signal.relief_elevation_score,
+                "waterlineY62Shoreline": signal.waterline_shore_score,
+                "waterlineConfidence": signal.waterline_confidence,
+                "crossViewConsistency": signal.multi_clip_consistency_score,
+                "viewpointCoherence": signal.joint,
+                "finalCombinedScore": signal.total_score,
+                "candidatePosition": verified_target.position,
+            },
+            "frameObservability": frame_observability,
+            "perFrameSkylineScores": skyline_frame_scores,
+            "skylineWeightedPenaltyMean": skyline_weighted_penalty,
+            "zeroNeuralFrameSkylineHandling": {
+                "frame": "2026-12-13_17.45.39.png",
+                "neuralValidColumns": 0,
+                "pixelSkylineValidColumns": request_template.photo_profiles[3].iter().flatten().count(),
+                "skylineWeight": global::skyline_confidence(&request_template, 3),
+                "excludedFromSkylineDenominator": false,
+                "reason": "The neural detector produced no valid columns, but the pixel fallback produced a complete usable 24-column profile; it is retained as a normal weighted view, not a zero-score observation."
+            },
+            "diagnosticNotes": {
+                "top60ContainsCandidatesNotTiles": true,
+                "targetRankAmongAllProposalOccurrencesIncludesRepeatedCoordinatesAcrossOverlappingTiles": true,
+                "tileRankIsAmongTheBestPreRerankEntryPerScannedTile": true,
+            }
+        });
+        eprintln!(
+            "GLOBAL TARGET JOURNEY: {}",
+            serde_json::to_string_pretty(&artifact).unwrap()
+        );
+        let destination = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/global_target_journey.json");
         std::fs::write(destination, serde_json::to_vec_pretty(&artifact).unwrap()).unwrap();
     }
 }

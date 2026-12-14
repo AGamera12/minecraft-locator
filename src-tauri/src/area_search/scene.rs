@@ -1,4 +1,12 @@
 use super::*;
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) struct ProposalTrace {
+    pub position: Point,
+    pub biome_rejection: Option<String>,
+    pub loss: Option<i32>,
+}
+
 pub(super) fn proposals(
     tested: &mut u64,
     req: &SearchRequest,
@@ -7,6 +15,43 @@ pub(super) fn proposals(
     side: i32,
     start: Point,
     step: i32,
+) -> Result<Vec<(Point, Option<Point>, i32)>, String> {
+    proposals_inner(tested, req, grid, heights, side, start, step, None)
+}
+
+pub(super) fn proposals_with_trace(
+    tested: &mut u64,
+    req: &SearchRequest,
+    grid: &[i32],
+    heights: &[f32],
+    side: i32,
+    start: Point,
+    step: i32,
+    target: Point,
+    tolerance: i32,
+    trace: &mut Vec<ProposalTrace>,
+) -> Result<Vec<(Point, Option<Point>, i32)>, String> {
+    proposals_inner(
+        tested,
+        req,
+        grid,
+        heights,
+        side,
+        start,
+        step,
+        Some((target, tolerance, trace)),
+    )
+}
+
+fn proposals_inner(
+    tested: &mut u64,
+    req: &SearchRequest,
+    grid: &[i32],
+    heights: &[f32],
+    side: i32,
+    start: Point,
+    step: i32,
+    mut trace: Option<(Point, i32, &mut Vec<ProposalTrace>)>,
 ) -> Result<Vec<(Point, Option<Point>, i32)>, String> {
     let mut cues = [0f32; 6];
     for view in &req.features {
@@ -45,10 +90,25 @@ pub(super) fn proposals(
                 continue;
             }
             *tested += 1;
-            if filter
+            let is_traced = trace.as_ref().is_some_and(|(target, tolerance, _)| {
+                distance_sq(p, *target) <= tolerance * tolerance
+            });
+            let filter_center = (j * side + i) as usize;
+            let accepted = filter
                 .as_ref()
-                .is_some_and(|f| !f.accepts(grid, (j * side + i) as usize))
-            {
+                .is_none_or(|f| f.accepts(grid, filter_center));
+            if !accepted {
+                if is_traced {
+                    if let Some((_, _, records)) = trace.as_mut() {
+                        records.push(ProposalTrace {
+                            position: p,
+                            biome_rejection: filter
+                                .as_ref()
+                                .and_then(|f| f.rejection_reason(grid, filter_center)),
+                            loss: None,
+                        });
+                    }
+                }
                 continue;
             }
             let mut counts = [0f32; 7];
@@ -97,11 +157,17 @@ pub(super) fn proposals(
                     score += w as f32;
                 }
             }
-            out.push((
-                p,
-                None,
-                (10000. * (max_score - score).max(0.) / max_score) as i32,
-            ));
+            let loss = (10000. * (max_score - score).max(0.) / max_score) as i32;
+            if is_traced {
+                if let Some((_, _, records)) = trace.as_mut() {
+                    records.push(ProposalTrace {
+                        position: p,
+                        biome_rejection: None,
+                        loss: Some(loss),
+                    });
+                }
+            }
+            out.push((p, None, loss));
         }
     }
     out.sort_by_key(|r| r.2);
