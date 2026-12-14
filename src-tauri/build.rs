@@ -11,9 +11,12 @@ fn main() {
     for file in [
         "biomenoise.c",
         "biomes.c",
+        "finders.c",
         "generator.c",
         "layers.c",
         "noise.c",
+        "quadbase.c",
+        "util.c",
     ] {
         build.file(format!("{source}/{file}"));
     }

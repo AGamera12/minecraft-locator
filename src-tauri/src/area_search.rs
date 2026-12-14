@@ -51,6 +51,7 @@ unsafe extern "C" {
     fn locator_sample_relief(
         seed: u64,
         version: i32,
+        dimension: i32,
         x: i32,
         z: i32,
         size: i32,
@@ -60,11 +61,21 @@ unsafe extern "C" {
     fn locator_sample_biomes(
         seed: u64,
         version: i32,
+        dimension: i32,
         x: i32,
         z: i32,
         stride: i32,
         size: i32,
         out: *mut i32,
+    ) -> i32;
+    fn locator_structure_distance(
+        seed: u64,
+        version: i32,
+        dimension: i32,
+        kind: i32,
+        x: i32,
+        z: i32,
+        radius: i32,
     ) -> i32;
 }
 
@@ -75,7 +86,7 @@ enum CoastClue {
     WaterSurrounds,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Hash, Debug)]
 #[serde(rename_all = "snake_case")]
 enum SearchMode {
     NormalWorld,
@@ -86,6 +97,99 @@ impl Default for SearchMode {
     fn default() -> Self {
         Self::NormalWorld
     }
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Hash, Debug)]
+#[serde(rename_all = "snake_case")]
+enum Dimension {
+    Overworld,
+    Nether,
+    End,
+}
+
+impl Default for Dimension {
+    fn default() -> Self {
+        Self::Overworld
+    }
+}
+
+impl Dimension {
+    fn cubiomes(self) -> i32 {
+        match self {
+            Self::Nether => -1,
+            Self::Overworld => 0,
+            Self::End => 1,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+enum StructureKind {
+    Village,
+    RuinedPortal,
+    Shipwreck,
+    PillagerOutpost,
+    AncientCity,
+    BastionRemnant,
+    NetherFortress,
+    Stronghold,
+    OceanMonument,
+    WoodlandMansion,
+    DesertPyramid,
+    JungleTemple,
+    SwampHut,
+    EndCity,
+}
+
+impl StructureKind {
+    fn cubiomes(self) -> i32 {
+        match self {
+            Self::Village => 0,
+            Self::RuinedPortal => 1,
+            Self::Shipwreck => 2,
+            Self::PillagerOutpost => 3,
+            Self::AncientCity => 4,
+            Self::BastionRemnant => 5,
+            Self::NetherFortress => 6,
+            Self::Stronghold => 7,
+            Self::OceanMonument => 8,
+            Self::WoodlandMansion => 9,
+            Self::DesertPyramid => 10,
+            Self::JungleTemple => 11,
+            Self::SwampHut => 12,
+            Self::EndCity => 13,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+enum StructureMode {
+    Required,
+    Preferred,
+    Excluded,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StructureClue {
+    kind: StructureKind,
+    mode: StructureMode,
+    radius_blocks: i32,
+    #[serde(default = "default_structure_weight")]
+    weight: f32,
+}
+
+fn default_structure_weight() -> f32 {
+    1.0
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct StructureMatch {
+    kind: StructureKind,
+    distance_blocks: i32,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -139,6 +243,22 @@ pub struct SearchRequest {
     world_scan_distance: Option<i32>,
     #[serde(default)]
     search_mode: SearchMode,
+    #[serde(default)]
+    dimension: Dimension,
+    #[serde(default)]
+    structures: Vec<StructureClue>,
+    #[serde(default)]
+    structure_anchor: Option<Point>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    candidate_seeds: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    candidate_dimensions: Vec<Dimension>,
+    #[serde(default)]
+    min_radius: Option<i32>,
+    #[serde(default)]
+    max_radius: Option<i32>,
+    #[serde(default)]
+    cache_tiles: bool,
     #[serde(default)]
     scene_features: Vec<SceneFeatures>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -233,15 +353,19 @@ impl SceneFeatures {
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
-struct Point {
+pub(super) struct Point {
     x: i32,
     z: i32,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Candidate {
     position: Point,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dimension: Option<Dimension>,
     distance_from_center: u32,
     nearby_position: Option<Point>,
     nearby_distance: Option<u32>,
@@ -258,6 +382,76 @@ struct Candidate {
     skyline_previews: Vec<Vec<Option<f32>>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     poses: Vec<pose::Pose>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    structure_matches: Vec<StructureMatch>,
+}
+
+pub(super) fn point_in_radius_band(request: &SearchRequest, point: Point) -> bool {
+    let distance = f64::from(point.x).hypot(f64::from(point.z));
+    request
+        .min_radius
+        .is_none_or(|minimum| distance >= f64::from(minimum))
+        && request
+            .max_radius
+            .is_none_or(|maximum| distance <= f64::from(maximum))
+}
+
+pub(super) fn evaluate_structures(
+    request: &SearchRequest,
+    seed: i64,
+    version: i32,
+    point: Point,
+) -> Result<Option<(f32, Vec<StructureMatch>)>, String> {
+    let mut matched = Vec::new();
+    let mut preferred_total = 0.0;
+    let mut preferred_weight = 0.0;
+    for clue in &request.structures {
+        check_cancel()?;
+        let distance = unsafe {
+            locator_structure_distance(
+                seed as u64,
+                version,
+                request.dimension.cubiomes(),
+                clue.kind.cubiomes(),
+                request.structure_anchor.map_or(point.x, |anchor| anchor.x),
+                request.structure_anchor.map_or(point.z, |anchor| anchor.z),
+                clue.radius_blocks,
+            )
+        };
+        if distance == -2 {
+            return Err(format!(
+                "{:?} is not supported in the selected Minecraft version and dimension.",
+                clue.kind
+            ));
+        }
+        match clue.mode {
+            StructureMode::Required if distance < 0 => return Ok(None),
+            StructureMode::Excluded if distance >= 0 => return Ok(None),
+            StructureMode::Preferred if clue.weight > 0.0 => {
+                preferred_total += if distance < 0 {
+                    0.0
+                } else if clue.radius_blocks == 0 {
+                    1.0
+                } else {
+                    (1.0 - distance as f32 / clue.radius_blocks as f32).clamp(0.0, 1.0)
+                } * clue.weight;
+                preferred_weight += clue.weight;
+            }
+            _ => {}
+        }
+        if distance >= 0 {
+            matched.push(StructureMatch {
+                kind: clue.kind,
+                distance_blocks: distance,
+            });
+        }
+    }
+    let preference = if preferred_weight > 0.0 {
+        preferred_total / preferred_weight
+    } else {
+        0.0
+    };
+    Ok(Some((preference, matched)))
 }
 
 #[derive(Deserialize, Serialize)]
@@ -287,6 +481,16 @@ pub struct SearchResult {
     tiles_total: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     global_pool: Option<Vec<global::Entry>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    groups: Vec<SearchGroup>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SearchGroup {
+    seed: String,
+    dimension: Dimension,
+    candidates: Vec<Candidate>,
 }
 
 #[tauri::command]
@@ -323,6 +527,8 @@ pub struct TileRequest {
     x: i32,
     z: i32,
     step: i32,
+    #[serde(default)]
+    dimension: Dimension,
 }
 
 #[tauri::command]
@@ -346,7 +552,7 @@ pub async fn read_biome_tile(
             x: tile.x,
             z: tile.z,
         };
-        let biomes = sample_biomes(seed, version, origin, tile.step, TILE_SIZE)?
+        let biomes = sample_biomes(seed, version, tile.dimension, origin, tile.step, TILE_SIZE)?
             .into_iter()
             .map(|biome| u8::try_from(biome).unwrap_or(255))
             .collect();
@@ -373,6 +579,12 @@ fn validate(request: &SearchRequest) -> Result<(i64, i32, Point), String> {
     if request.top_k != 10 && request.top_k != 60 {
         return Err("Top-k ranking must be 10 or 60.".into());
     }
+    if request.structure_anchor.is_some_and(|anchor| {
+        !(-WORLD_LIMIT..=WORLD_LIMIT).contains(&anchor.x)
+            || !(-WORLD_LIMIT..=WORLD_LIMIT).contains(&anchor.z)
+    }) {
+        return Err("Structure anchor is outside the world border.".into());
+    }
     if request.debug_mode && request.top_k != 60 {
         return Err("Debug mode requires Top 60 ranking.".into());
     }
@@ -390,8 +602,25 @@ fn validate(request: &SearchRequest) -> Result<(i64, i32, Point), String> {
         || request
             .pre_rerank_compactness_weight
             .is_some_and(|weight| !weight.is_finite() || !(0.0..=1.0).contains(&weight))
+        || request.structures.len() > 14
+        || request.structures.iter().any(|clue| {
+            !(0..=8192).contains(&clue.radius_blocks)
+                || !clue.weight.is_finite()
+                || !(0.0..=1.0).contains(&clue.weight)
+        })
+        || request.candidate_seeds.len() > 16
+        || request
+            .min_radius
+            .is_some_and(|radius| !(0..=30_000_000).contains(&radius))
+        || request
+            .max_radius
+            .is_some_and(|radius| !(0..=30_000_000).contains(&radius))
+        || request
+            .min_radius
+            .zip(request.max_radius)
+            .is_some_and(|(minimum, maximum)| minimum > maximum)
     {
-        return Err("Invalid global ranking experiment settings.".into());
+        return Err("Invalid search limits, structure clues, or global ranking settings.".into());
     }
     if !(1..=15).contains(&request.quadrants) {
         return Err("Select one or more quadrants in the search square.".into());
@@ -422,6 +651,17 @@ fn validate(request: &SearchRequest) -> Result<(i64, i32, Point), String> {
     if request.vanilla && (!request.deep_search || request.version != "1.21.3") {
         return Err("Vanilla noise requires Java Edition 1.21.3.".into());
     }
+    if request.dimension != Dimension::Overworld
+        && (request.vanilla
+            || request.primary == -1
+            || !request.photo_profiles.is_empty()
+            || !request.photo_relief.is_empty()
+            || request.photo_coast.is_some())
+    {
+        return Err(
+            "Screenshot terrain verification currently requires the Overworld; Nether and End biome/structure searches are supported.".into(),
+        );
+    }
     if !matches!(request.radius, 256 | 512 | 1024 | 2048 | 4096 | 8192) {
         return Err("Choose a supported search radius.".into());
     }
@@ -438,6 +678,13 @@ fn validate(request: &SearchRequest) -> Result<(i64, i32, Point), String> {
         return Err("Choose a different nearby biome and a distance from 32 to 1,024.".into());
     }
     let seed = parse_seed(&request.seed)?;
+    let mut seeds = std::collections::HashSet::new();
+    seeds.insert(seed);
+    for candidate in &request.candidate_seeds {
+        if !seeds.insert(parse_seed(candidate)?) {
+            return Err("Candidate seed list contains a duplicate seed.".into());
+        }
+    }
     let version = parse_version(&request.version)?;
     Ok((
         seed,
@@ -452,6 +699,7 @@ fn validate(request: &SearchRequest) -> Result<(i64, i32, Point), String> {
 fn sample_biomes(
     seed: i64,
     version: i32,
+    dimension: Dimension,
     origin: Point,
     step: i32,
     size: i32,
@@ -462,6 +710,7 @@ fn sample_biomes(
         locator_sample_biomes(
             seed as u64,
             version,
+            dimension.cubiomes(),
             origin.x,
             origin.z,
             step,
@@ -507,7 +756,151 @@ fn coast_error(samples: &[i32], clue: CoastClue) -> f32 {
 }
 
 fn search(request: SearchRequest) -> Result<SearchResult, String> {
+    let primary_seed = parse_seed(&request.seed)?;
+    let mut seeds = vec![(primary_seed, primary_seed.to_string())];
+    for seed in &request.candidate_seeds {
+        let parsed = parse_seed(seed)?;
+        if seeds.iter().any(|(value, _)| *value == parsed) {
+            return Err("Candidate seed list contains a duplicate seed.".into());
+        }
+        seeds.push((parsed, parsed.to_string()));
+    }
+    if seeds.len() > 17 || request.candidate_dimensions.len() > 3 {
+        return Err("Search at most 17 seeds across the three supported dimensions.".into());
+    }
+    let dimensions = if request.candidate_dimensions.is_empty() {
+        vec![request.dimension]
+    } else {
+        request.candidate_dimensions.clone()
+    };
+    if dimensions
+        .iter()
+        .copied()
+        .collect::<std::collections::HashSet<_>>()
+        .len()
+        != dimensions.len()
+    {
+        return Err("Select each dimension at most once.".into());
+    }
+    let batched = seeds.len() > 1
+        || dimensions.len() > 1
+        || dimensions
+            .first()
+            .is_some_and(|dimension| *dimension != request.dimension);
+    if !batched {
+        let mut single = request;
+        single.candidate_seeds.clear();
+        single.candidate_dimensions.clear();
+        return search_one(single);
+    }
+
+    let mut groups = Vec::new();
+    let mut results = Vec::new();
+    for (_, seed) in &seeds {
+        for &dimension in &dimensions {
+            check_cancel()?;
+            let mut single = request.clone();
+            single.seed = seed.clone();
+            single.dimension = dimension;
+            single.candidate_seeds.clear();
+            single.candidate_dimensions.clear();
+            let mut result = search_one(single)?;
+            for candidate in &mut result.candidates {
+                candidate.seed = Some(seed.clone());
+                candidate.dimension = Some(dimension);
+            }
+            groups.push(SearchGroup {
+                seed: seed.clone(),
+                dimension,
+                candidates: result.candidates.clone(),
+            });
+            results.push(result);
+        }
+    }
+
+    let mut candidates = groups
+        .iter()
+        .flat_map(|group| group.candidates.iter().cloned())
+        .collect::<Vec<_>>();
+    candidates.sort_by(|a, b| {
+        match (a.rank_score, b.rank_score) {
+            (Some(a_score), Some(b_score)) => b_score.total_cmp(&a_score),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        }
+        .then_with(|| a.distance_from_center.cmp(&b.distance_from_center))
+        .then_with(|| a.position.x.cmp(&b.position.x))
+        .then_with(|| a.position.z.cmp(&b.position.z))
+        .then_with(|| a.seed.cmp(&b.seed))
+        .then_with(|| {
+            a.dimension
+                .map(Dimension::cubiomes)
+                .cmp(&b.dimension.map(Dimension::cubiomes))
+        })
+    });
+    candidates.truncate(request.top_k);
+
+    let first = results.first().ok_or("No seed/dimension search was run")?;
+    let sum_optional = |get: fn(&SearchResult) -> Option<u64>| {
+        let mut found = false;
+        let sum = results
+            .iter()
+            .filter_map(|result| {
+                let value = get(result);
+                found |= value.is_some();
+                value
+            })
+            .sum::<u64>();
+        found.then_some(sum)
+    };
+    Ok(SearchResult {
+        seed: first.seed.clone(),
+        origin: candidates
+            .first()
+            .map_or(first.origin, |candidate| candidate.position),
+        size: first.size,
+        step: first.step,
+        cells: first.cells.clone(),
+        candidates,
+        surface: first.surface,
+        primary_samples: results.iter().map(|result| result.primary_samples).sum(),
+        nearby_samples: results.iter().map(|result| result.nearby_samples).sum(),
+        deep_checked: results.iter().map(|result| result.deep_checked).sum(),
+        biome_tested: sum_optional(|result| result.biome_tested),
+        biome_passed: sum_optional(|result| result.biome_passed),
+        tiles_done: sum_optional(|result| result.tiles_done.map(u64::from)).map(|n| n as u32),
+        tiles_total: sum_optional(|result| result.tiles_total.map(u64::from)).map(|n| n as u32),
+        global_pool: None,
+        groups,
+    })
+}
+
+fn search_one(request: SearchRequest) -> Result<SearchResult, String> {
     let (seed, version, origin) = validate(&request)?;
+    let structure_anchor = request.structure_anchor.unwrap_or(Point {
+        x: request.center_x,
+        z: request.center_z,
+    });
+    for clue in &request.structures {
+        if unsafe {
+            locator_structure_distance(
+                seed as u64,
+                version,
+                request.dimension.cubiomes(),
+                clue.kind.cubiomes(),
+                structure_anchor.x,
+                structure_anchor.z,
+                0,
+            )
+        } == -2
+        {
+            return Err(format!(
+                "{:?} is not supported in the selected Minecraft version and dimension.",
+                clue.kind
+            ));
+        }
+    }
     if request.vanilla
         && request
             .photo_profiles
@@ -576,11 +969,26 @@ fn search(request: SearchRequest) -> Result<SearchResult, String> {
         z: origin.z - halo * step,
     };
     let (samples, heights) = if request.primary == -1 {
-        parallel::landscape(seed, version, sample_origin, step, sample_size)?
+        parallel::landscape(
+            seed,
+            version,
+            request.dimension,
+            sample_origin,
+            step,
+            sample_size,
+            request.cache_tiles,
+        )?
     } else {
         (
-            sample_biomes(seed, version, sample_origin, step, sample_size)?,
-            Vec::new(),
+            std::sync::Arc::new(sample_biomes(
+                seed,
+                version,
+                request.dimension,
+                sample_origin,
+                step,
+                sample_size,
+            )?),
+            std::sync::Arc::new(Vec::new()),
         )
     };
     let mut nearby_rows = vec![Vec::new(); sample_size as usize];
@@ -687,6 +1095,26 @@ fn search(request: SearchRequest) -> Result<SearchResult, String> {
         )?;
         primary_samples = matches.len();
     }
+    let mut structure_results = std::collections::HashMap::new();
+    let mut filtered_matches = Vec::with_capacity(matches.len());
+    for (point, nearby, cost) in matches {
+        if !point_in_radius_band(&request, point) {
+            continue;
+        }
+        let Some((preference, structures)) = evaluate_structures(&request, seed, version, point)?
+        else {
+            continue;
+        };
+        structure_results.insert((point.x, point.z), (preference, structures));
+        filtered_matches.push((point, nearby, cost));
+    }
+    let mut matches = filtered_matches;
+    matches.sort_by_key(|(point, nearby, photo_distance)| {
+        (
+            nearby.map_or(0, |other| distance_sq(*point, other)) + photo_distance,
+            distance_sq(*point, center),
+        )
+    });
     let mut candidates: Vec<Candidate> = Vec::new();
     let mut deep_checked = 0;
     let visual = !request.photo_relief.is_empty() || request.photo_coast.is_some();
@@ -718,6 +1146,8 @@ fn search(request: SearchRequest) -> Result<SearchResult, String> {
             }
             candidates.push(Candidate {
                 position,
+                seed: None,
+                dimension: None,
                 distance_from_center: rounded_distance(position, center),
                 nearby_position,
                 nearby_distance: nearby_position.map(|nearby| rounded_distance(position, nearby)),
@@ -725,12 +1155,27 @@ fn search(request: SearchRequest) -> Result<SearchResult, String> {
                 rank_score: None,
                 signals: None,
                 climate_loss: if automatic {
-                    geographic_cost as f32 / 10000.
+                    let base = geographic_cost as f32 / 10000.;
+                    let structure_score = structure_results
+                        .get(&(position.x, position.z))
+                        .map_or(0., |(score, _)| *score);
+                    if request
+                        .structures
+                        .iter()
+                        .any(|clue| clue.mode == StructureMode::Preferred)
+                    {
+                        0.9 * base + 0.1 * (1. - structure_score)
+                    } else {
+                        base
+                    }
                 } else {
                     0.
                 },
                 skyline_previews: Vec::new(),
                 poses: vec![],
+                structure_matches: structure_results
+                    .get(&(position.x, position.z))
+                    .map_or_else(Vec::new, |(_, matches)| matches.clone()),
             });
         }
     };
@@ -801,7 +1246,10 @@ fn search(request: SearchRequest) -> Result<SearchResult, String> {
                     x: p.x - 128,
                     z: p.z - 128,
                 };
-                let ocean_error = coast_error(&sample_biomes(seed, version, origin, 16, 17)?, clue);
+                let ocean_error = coast_error(
+                    &sample_biomes(seed, version, request.dimension, origin, 16, 17)?,
+                    clue,
+                );
                 let coast_note = if ocean_error < 0.10 {
                     "Coast clue fits"
                 } else {
@@ -826,6 +1274,16 @@ fn search(request: SearchRequest) -> Result<SearchResult, String> {
                 if !request.deep_search {
                     rank += candidate.climate_loss * 0.025;
                 }
+            }
+            let structure_score = structure_results
+                .get(&(p.x, p.z))
+                .map_or(0.0, |(score, _)| *score);
+            if request
+                .structures
+                .iter()
+                .any(|clue| clue.mode == StructureMode::Preferred)
+            {
+                rank += 0.05 * (1.0 - structure_score);
             }
             let biome_score = (1. - candidate.climate_loss).clamp(0., 1.);
             let relief_score = if relief_observed {
@@ -873,7 +1331,7 @@ fn search(request: SearchRequest) -> Result<SearchResult, String> {
                     .sum::<f32>()
                     / request.scene_features.len() as f32
             };
-            let total_score = global::combined_score(
+            let scene_score = global::combined_score(
                 biome_score,
                 relief_score,
                 0.5,
@@ -886,8 +1344,18 @@ fn search(request: SearchRequest) -> Result<SearchResult, String> {
                 vegetation_confidence,
                 multi_view_confidence,
             );
+            let total_score = if request
+                .structures
+                .iter()
+                .any(|clue| clue.mode == StructureMode::Preferred)
+            {
+                0.9 * scene_score + 0.1 * structure_score
+            } else {
+                scene_score
+            };
             candidate.signals = Some(global::Signals {
                 biome: biome_score,
+                structure_score,
                 water: None,
                 skyline: skyline_score,
                 joint: viewpoint_score,
@@ -969,6 +1437,7 @@ fn search(request: SearchRequest) -> Result<SearchResult, String> {
                         &sample_biomes(
                             seed,
                             version,
+                            request.dimension,
                             Point {
                                 x: p.x - 128,
                                 z: p.z - 128,
@@ -1009,6 +1478,7 @@ fn search(request: SearchRequest) -> Result<SearchResult, String> {
                 candidate.skyline_previews = preview;
                 let signal = candidate.signals.get_or_insert(global::Signals {
                     biome: 0.5,
+                    structure_score: 0.5,
                     water: None,
                     skyline: 0.5,
                     joint: 0.5,
@@ -1131,6 +1601,7 @@ fn search(request: SearchRequest) -> Result<SearchResult, String> {
         tiles_done: None,
         tiles_total: None,
         global_pool: None,
+        groups: Vec::new(),
     })
 }
 
@@ -1186,6 +1657,92 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cubiomes_structure_queries_validate_and_filter_required_or_excluded_clues() {
+        let distance = unsafe {
+            locator_structure_distance(123, 12103, Dimension::Overworld.cubiomes(), 7, 0, 0, 8192)
+        };
+        assert!(distance >= 0);
+        assert_eq!(
+            unsafe {
+                locator_structure_distance(123, 12103, Dimension::Nether.cubiomes(), 7, 0, 0, 8192)
+            },
+            -2
+        );
+
+        let mut request: SearchRequest = serde_json::from_str(
+            r#"{"seed":"123","version":"1.21.3","centerX":0,"centerZ":0,"radius":512,"primary":7,"nearby":null,"nearbyDistance":256}"#,
+        )
+        .unwrap();
+        request.structures = vec![StructureClue {
+            kind: StructureKind::Stronghold,
+            mode: StructureMode::Required,
+            radius_blocks: 8192,
+            weight: 1.0,
+        }];
+        let point = Point { x: 0, z: 0 };
+        let Some((_, matches)) = evaluate_structures(&request, 123, 12103, point).unwrap() else {
+            panic!("known stronghold ring should satisfy the required clue");
+        };
+        assert_eq!(matches[0].kind, StructureKind::Stronghold);
+        assert_eq!(matches[0].distance_blocks, distance);
+        request.structure_anchor = Some(point);
+        let anchored = evaluate_structures(&request, 123, 12103, Point { x: 1000, z: 1000 })
+            .unwrap()
+            .unwrap();
+        assert_eq!(anchored.1[0].distance_blocks, distance);
+        request.structures[0].mode = StructureMode::Excluded;
+        assert!(
+            evaluate_structures(&request, 123, 12103, point)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn origin_radius_bands_are_inclusive_and_unset_limits_are_unbounded() {
+        let mut request: SearchRequest = serde_json::from_str(
+            r#"{"seed":"0","version":"1.21.3","centerX":0,"centerZ":0,"radius":512,"primary":7,"nearby":null,"nearbyDistance":256}"#,
+        )
+        .unwrap();
+        let point = Point { x: 300, z: 400 };
+        assert!(point_in_radius_band(&request, point));
+        request.min_radius = Some(500);
+        request.max_radius = Some(500);
+        assert!(point_in_radius_band(&request, point));
+        request.min_radius = Some(501);
+        assert!(!point_in_radius_band(&request, point));
+    }
+
+    #[test]
+    fn multi_seed_and_dimension_searches_return_ranked_groups() {
+        let request: SearchRequest = serde_json::from_str(
+            r#"{"seed":"0","candidateSeeds":["123"],"candidateDimensions":["overworld","nether"],"version":"1.21.3","centerX":0,"centerZ":0,"radius":512,"primary":7,"nearby":null,"nearbyDistance":256}"#,
+        )
+        .unwrap();
+        let result = search(request).unwrap();
+        assert_eq!(result.groups.len(), 4);
+        assert_eq!(
+            result
+                .groups
+                .iter()
+                .map(|group| (group.seed.as_str(), group.dimension))
+                .collect::<Vec<_>>(),
+            vec![
+                ("0", Dimension::Overworld),
+                ("0", Dimension::Nether),
+                ("123", Dimension::Overworld),
+                ("123", Dimension::Nether),
+            ]
+        );
+        assert!(
+            result
+                .candidates
+                .iter()
+                .all(|candidate| candidate.seed.is_some() && candidate.dimension.is_some())
+        );
+    }
+
+    #[test]
     fn existing_seed_zero_river_near_plains_search_is_unchanged() {
         let result = search(SearchRequest {
             seed: "0".into(),
@@ -1221,6 +1778,14 @@ mod tests {
             fallback_skyline_weight: None,
             pre_rerank_compactness_weight: None,
             pre_rerank_compactness_mode: None,
+            dimension: Dimension::Overworld,
+            structures: vec![],
+            structure_anchor: None,
+            candidate_seeds: vec![],
+            candidate_dimensions: vec![],
+            min_radius: None,
+            max_radius: None,
+            cache_tiles: false,
             top_k: default_top_k(),
             debug_mode: false,
         })
@@ -1268,6 +1833,14 @@ mod tests {
             fallback_skyline_weight: None,
             pre_rerank_compactness_weight: None,
             pre_rerank_compactness_mode: None,
+            dimension: Dimension::Overworld,
+            structures: vec![],
+            structure_anchor: None,
+            candidate_seeds: vec![],
+            candidate_dimensions: vec![],
+            min_radius: None,
+            max_radius: None,
+            cache_tiles: false,
             top_k: default_top_k(),
             debug_mode: false,
         };
@@ -1312,6 +1885,14 @@ mod tests {
             fallback_skyline_weight: None,
             pre_rerank_compactness_weight: None,
             pre_rerank_compactness_mode: None,
+            dimension: Dimension::Overworld,
+            structures: vec![],
+            structure_anchor: None,
+            candidate_seeds: vec![],
+            candidate_dimensions: vec![],
+            min_radius: None,
+            max_radius: None,
+            cache_tiles: false,
             top_k: default_top_k(),
             debug_mode: false,
         })
@@ -1336,7 +1917,15 @@ mod tests {
     fn confirmed_hillside_fits_mostly_land_better_than_the_lookalike() {
         let score = |z| {
             let origin = Point { x: 0, z: z - 128 };
-            let samples = sample_biomes(6278007060276794354, 12103, origin, 16, 17).unwrap();
+            let samples = sample_biomes(
+                6278007060276794354,
+                12103,
+                Dimension::Overworld,
+                origin,
+                16,
+                17,
+            )
+            .unwrap();
             coast_error(&samples, CoastClue::MostlyLand)
         };
         assert!(score(192) < score(832));
@@ -1671,6 +2260,14 @@ mod accuracy_tests {
             fallback_skyline_weight: None,
             pre_rerank_compactness_weight: None,
             pre_rerank_compactness_mode: None,
+            dimension: Dimension::Overworld,
+            structures: vec![],
+            structure_anchor: None,
+            candidate_seeds: vec![],
+            candidate_dimensions: vec![],
+            min_radius: None,
+            max_radius: None,
+            cache_tiles: false,
             top_k: default_top_k(),
             debug_mode: false,
         };
@@ -1946,6 +2543,14 @@ mod accuracy_tests {
                 fallback_skyline_weight: None,
                 pre_rerank_compactness_weight: None,
                 pre_rerank_compactness_mode: None,
+                dimension: Dimension::Overworld,
+                structures: vec![],
+                structure_anchor: None,
+                candidate_seeds: vec![],
+                candidate_dimensions: vec![],
+                min_radius: None,
+                max_radius: None,
+                cache_tiles: false,
                 top_k,
                 debug_mode: top_k == 60,
             };
@@ -2083,6 +2688,14 @@ mod accuracy_tests {
             fallback_skyline_weight: None,
             pre_rerank_compactness_weight: None,
             pre_rerank_compactness_mode: None,
+            dimension: Dimension::Overworld,
+            structures: vec![],
+            structure_anchor: None,
+            candidate_seeds: vec![],
+            candidate_dimensions: vec![],
+            min_radius: None,
+            max_radius: None,
+            cache_tiles: false,
             top_k: default_top_k(),
             debug_mode: false,
         };
@@ -2175,6 +2788,7 @@ mod accuracy_tests {
                             "sceneLoss": proposal.loss,
                             "biomeFit": score.map(|score| score.biome_fit),
                             "sceneMatch": score.map(|score| score.scene_match),
+                            "structureScore": score.map(|score| score.structure_score),
                             "modePrior": score.map(|score| score.mode_prior),
                             "preRerankScore": score.map(|score| score.entry.quality as f64 / 1_000_000.),
                         })
@@ -2404,6 +3018,7 @@ mod accuracy_tests {
                 "globalProposalScore": signal.biome,
                 "biomeFit": target_score_components.unwrap().biome_fit,
                 "sceneMatch": target_score_components.unwrap().scene_match,
+                "structureScore": target_score_components.unwrap().structure_score,
                 "modePrior": target_score_components.unwrap().mode_prior,
                 "skylineHorizon": signal.skyline,
                 "reliefElevation": signal.relief_elevation_score,
@@ -2517,6 +3132,14 @@ mod accuracy_tests {
             fallback_skyline_weight: None,
             pre_rerank_compactness_weight: Some(0.5),
             pre_rerank_compactness_mode: Some(global::CompactnessMode::ProximityPresence),
+            dimension: Dimension::Overworld,
+            structures: vec![],
+            structure_anchor: None,
+            candidate_seeds: vec![],
+            candidate_dimensions: vec![],
+            min_radius: None,
+            max_radius: None,
+            cache_tiles: false,
             top_k: 60,
             debug_mode: true,
         };
@@ -2705,6 +3328,7 @@ mod accuracy_tests {
             "targetProposalScoreComponents": target_proposal_components.map(|score| serde_json::json!({
                 "proximityPresence": score.biome_fit,
                 "sceneMatch": score.scene_match,
+                "structureScore": score.structure_score,
                 "modePrior": score.mode_prior,
             })),
             "targetProposalShortlistRank": baseline_pool

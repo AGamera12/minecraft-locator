@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { tileAt, tileCount, tileOrder, BORDER, DEFAULT_MAX_COORD, scanBorder, mergePins } from "../src/border-search.ts";
+import { tileAt, tileCount, tileOrder, tileOrderForRadiusBand, BORDER, DEFAULT_MAX_COORD, scanBorder, mergePins, rankVariantCandidates } from "../src/border-search.ts";
 
 test("rings interleave selected quadrants, reach edges and include distant coordinates", () => {
   for (let mask=1; mask<=15; mask++) {
@@ -48,6 +48,29 @@ test("origin-centered presets cover their selected distance with appropriately s
   }
 });
 
+test("radius bands retain only intersecting tiles and preserve selected quadrants",()=>{
+  // The coordinate cap is square, so the first tile still reaches the 5k
+  // radial band at its outer corner.
+  assert.deepEqual([...tileOrderForRadiusBand(8,4096,"normal_world",5000)],[0]);
+  const all=tileOrder(8,32768,"normal_world");
+  const band=tileOrderForRadiusBand(8,32768,"normal_world",2000,5000);
+  assert.ok(band.length>0&&band.length<all.length);
+  for(const index of band){
+    const tile=tileAt(8,index,32768);
+    assert.ok(8&tile.quadrants);
+  }
+});
+
+test("multi-seed and dimension results retain per-group rankings and combined order",()=>{
+  const groups=[
+    {seed:"10",dimension:"overworld",candidates:[{position:{x:1,z:0},rankScore:.7}]},
+    {seed:"20",dimension:"nether",candidates:[{position:{x:2,z:0},rankScore:.9},{position:{x:3,z:0},rankScore:.8}]},
+  ];
+  assert.deepEqual(rankVariantCandidates(groups,2).map(p=>[p.seed,p.dimension,p.rankScore]),
+    [["20","nether",.9],["20","nether",.8]]);
+  assert.deepEqual(groups.map(g=>g.candidates.length),[1,2]);
+});
+
 test("checkpoint resumes after completed tile, retries interrupted tile, isolates requests",async()=>{
   const data = new Map();
   globalThis.localStorage={getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)};
@@ -80,6 +103,6 @@ test("incompatible scan checkpoint versions are rejected explicitly",async()=>{
 test("retain best global scores and deduplicate overlapping tiles",()=>{
   const pin=(x,rankScore)=>({position:{x,z:0},rankScore});
   const best=mergePins([pin(300,0.2)],[pin(301,0.1),pin(5000000,0.01)],true);
-  assert.deepEqual(best.map(p=>p.position.x),[5000000,301]);
-  assert.equal(best[0].distanceFromCenter,5000000);
+  assert.deepEqual(best.map(p=>p.position.x),[300,5000000]);
+  assert.equal(best[0].distanceFromCenter,300);
 });

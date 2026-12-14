@@ -84,6 +84,7 @@ fn proposals_inner(
         for i in (margin..side - margin).step_by((64 / step).max(1) as usize) {
             let p = grid_point(start, i, j, step);
             if quadrant(p) & req.quadrants == 0
+                || !point_in_radius_band(req, p)
                 || (p.x - req.center_x).abs() > req.radius
                 || (p.z - req.center_z).abs() > req.radius
             {

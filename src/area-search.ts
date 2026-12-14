@@ -5,6 +5,9 @@ import type { MapPoint } from "./biome-map";
 
 export const biomes = [
   [185, "Cherry grove"], [181, "Frozen peaks"], [180, "Jagged peaks"],
+  [9, "The End"], [41, "Small End islands"], [42, "End Midlands"], [43, "End Highlands"],
+  [8, "Nether wastes"], [170, "Soul Sand Valley"], [171, "Crimson forest"],
+  [172, "Warped forest"], [173, "Basalt deltas"],
   [182, "Stony peaks"], [179, "Snowy slopes"], [177, "Meadow"],
   [7, "River"], [11, "Frozen river"], [1, "Plains"], [4, "Forest"],
   [5, "Taiga"], [29, "Dark forest"], [12, "Snowy plains"],
@@ -15,15 +18,26 @@ export const biomes = [
   [32, "Old growth pine taiga"], [160, "Old growth spruce taiga"], [155, "Old growth birch forest"],
   [3, "Windswept hills"], [34, "Windswept forest"], [131, "Windswept gravelly hills"],
   [16, "Beach"], [25, "Stony shore"], [26, "Snowy beach"], [14, "Mushroom fields"],
-  [10, "Frozen ocean"], [24, "Deep ocean"], [44, "Warm ocean"], [45, "Lukewarm ocean"],
+  [10, "Frozen ocean"], [24, "Deep ocean"], [44, "Warm ocean / End Barrens"], [45, "Lukewarm ocean"],
   [46, "Cold ocean"], [48, "Deep lukewarm ocean"], [49, "Deep cold ocean"], [50, "Deep frozen ocean"],
   [2, "Desert"], [37, "Badlands"], [35, "Savanna"], [0, "Ocean"],
 ] as const;
 
 type PoolEntry = {x:number; z:number; quality:number};
 export type SearchMode = "normal_world" | "unstable_smp";
+export type Dimension = "overworld" | "nether" | "end";
+export type StructureKind =
+  | "village" | "ruined_portal" | "shipwreck" | "pillager_outpost" | "ancient_city"
+  | "bastion_remnant" | "nether_fortress" | "stronghold" | "ocean_monument"
+  | "woodland_mansion" | "desert_pyramid" | "jungle_temple" | "swamp_hut" | "end_city";
+export interface StructureClue {
+  kind: StructureKind;
+  mode: "required" | "preferred" | "excluded";
+  radiusBlocks: number;
+  weight: number;
+}
 interface Candidate {
-  signals?: {biome:number; water:number|null; skyline:number; joint:number; reliefConfidence:number; waterlineConfidence:number; surfaceConfidence:number; multiViewConfidence:number; reliefElevationScore:number; waterlineShoreScore:number; surfaceVegetationScore:number; multiClipConsistencyScore:number; totalScore:number; source:string; anchor:MapPoint};
+  signals?: {biome:number; structureScore:number; water:number|null; skyline:number; joint:number; reliefConfidence:number; waterlineConfidence:number; surfaceConfidence:number; multiViewConfidence:number; reliefElevationScore:number; waterlineShoreScore:number; surfaceVegetationScore:number; multiClipConsistencyScore:number; totalScore:number; source:string; anchor:MapPoint};
   position: MapPoint;
   distanceFromCenter: number;
   nearbyPosition: MapPoint | null;
@@ -32,8 +46,16 @@ interface Candidate {
   terrainFit?: string;
   poses?: {x:number; z:number; yaw:number; pitch:number; eye:number; error:number}[];
   skylinePreviews?: (number | null)[][];
+  structureMatches?: {kind:StructureKind; distanceBlocks:number}[];
+  seed?:string;
+  dimension?:Dimension;
 }
 
+export interface SearchGroup {
+  seed:string;
+  dimension:Dimension;
+  candidates:Candidate[];
+}
 export interface SearchResult {
   globalPool?:PoolEntry[];
   seed: string;
@@ -50,6 +72,7 @@ export interface SearchResult {
   biomePassed?: number;
   tilesDone?: number;
   tilesTotal?: number;
+  groups?:SearchGroup[];
 }
 
 export interface SceneFeatures {
@@ -95,6 +118,15 @@ export interface SearchRequest {
   maxCoord?: number;
   worldScanDistance?:number;
   searchMode?: SearchMode;
+  dimension?:Dimension;
+  candidateDimensions?:Dimension[];
+  candidateSeeds?:string[];
+  minRadius?:number;
+  maxRadius?:number;
+  structures?:StructureClue[];
+  structureAnchor?:MapPoint;
+  cacheTiles?:boolean;
+  checkpointNamespace?:string;
   // Keep at most K best candidate pins per tile before merging into the global Top 60.
   globalTileQuota?:number;
   // Scale skyline confidence only for frames with neuralValid === 0.
@@ -139,6 +171,50 @@ export function setupAreaSearch(form: HTMLFormElement, world: HTMLFormElement) {
 
   const radius = form.elements.namedItem("radius") as HTMLSelectElement;
   const worldScanDistance = form.elements.namedItem("world-scan-distance") as HTMLSelectElement;
+  const structurePicker = form.querySelector<HTMLElement>("#structure-picker")!;
+  const structureRows = structurePicker.querySelector<HTMLElement>(".structure-rows")!;
+  const structureKinds: [StructureKind,string][] = [
+    ["village","Village"],["ruined_portal","Ruined Portal"],["shipwreck","Shipwreck"],
+    ["pillager_outpost","Pillager Outpost"],["ancient_city","Ancient City"],
+    ["bastion_remnant","Bastion Remnant"],["nether_fortress","Nether Fortress"],
+    ["stronghold","Stronghold"],["ocean_monument","Ocean Monument"],
+    ["woodland_mansion","Woodland Mansion"],["desert_pyramid","Desert Pyramid"],
+    ["jungle_temple","Jungle Temple"],["swamp_hut","Swamp Hut"],["end_city","End City"],
+  ];
+  function addStructureRow(clue?: StructureClue) {
+    const row=document.createElement("div");
+    row.className="structure-clue-row";
+    const kind=document.createElement("select");
+    kind.setAttribute("aria-label","Structure");
+    for(const [id,title] of structureKinds) kind.add(new Option(title,id));
+    const mode=document.createElement("select");
+    mode.setAttribute("aria-label","Structure rule");
+    mode.add(new Option("Required nearby","required"));
+    mode.add(new Option("Preferred nearby","preferred"));
+    mode.add(new Option("Exclude nearby","excluded"));
+    const distance=document.createElement("input");
+    distance.type="range"; distance.min="0"; distance.max="2048"; distance.step="16";
+    distance.setAttribute("aria-label","Maximum structure distance in blocks");
+    const value=document.createElement("output");
+    const weight=document.createElement("input");
+    weight.type="range"; weight.min="0"; weight.max="1"; weight.step="0.05";
+    weight.value=String(clue?.weight ?? 1);
+    weight.setAttribute("aria-label","Preferred structure weight");
+    const remove=document.createElement("button");
+    remove.type="button"; remove.textContent="Remove clue";
+    kind.value=clue?.kind ?? "village";
+    mode.value=clue?.mode ?? "required";
+    distance.value=String(clue?.radiusBlocks ?? 512);
+    value.textContent=`${distance.value} blocks`;
+    distance.addEventListener("input",()=>{value.textContent=`${distance.value} blocks`;});
+    remove.addEventListener("click",()=>{row.remove(); form.dispatchEvent(new Event("input",{bubbles:true}));});
+    row.append(kind,mode,distance,value,weight,remove);
+    structureRows.append(row);
+  }
+  structurePicker.querySelector<HTMLButtonElement>(".add-structure-clue")!.addEventListener("click",()=>{
+    addStructureRow();
+    form.dispatchEvent(new Event("input",{bubbles:true}));
+  });
   function syncRange() {
     const worldScan = !!worldScanDistance.value || Number(radius.value) >= 12_000_000;
     for (const name of ["center-x","center-z"]) {
@@ -148,7 +224,8 @@ export function setupAreaSearch(form: HTMLFormElement, world: HTMLFormElement) {
     }
     document.getElementById("border-note")!.hidden = !worldScan;
     document.getElementById("forget-border")!.hidden = !worldScan;
-    form.querySelector("button")!.textContent = worldScan ? "Start or resume scan" : "Find areas";
+    form.querySelector<HTMLButtonElement>('button[type="submit"]')!.textContent =
+      worldScan ? "Start or resume scan" : "Find areas";
   }
   radius.addEventListener("change", syncRange);
   worldScanDistance.addEventListener("change", syncRange);
@@ -166,6 +243,23 @@ export function setupAreaSearch(form: HTMLFormElement, world: HTMLFormElement) {
         ? Number(worldScanDistance.value)
         : Number(fields.get("radius")) >= 12_000_000 ? Number(fields.get("radius")) : 12_000_000,
       ...(worldScanDistance.value ? { worldScanDistance: Number(worldScanDistance.value) } : {}),
+      dimension: (fields.getAll("area-dimension")[0] ?? "overworld") as Dimension,
+      candidateDimensions: fields.getAll("area-dimension").map(String) as Dimension[],
+      candidateSeeds: String(worldFields.get("candidate-seeds") ?? "")
+        .split(/[,\n]/).map(seed=>seed.trim()).filter(Boolean),
+      minRadius: fields.get("min-radius") ? Number(fields.get("min-radius")) : undefined,
+      maxRadius: fields.get("max-radius") ? Number(fields.get("max-radius")) : undefined,
+      structures: [...structureRows.querySelectorAll<HTMLElement>(".structure-clue-row")].map(row=>({
+        kind: (row.querySelector("select")!.value) as StructureKind,
+        mode: row.querySelectorAll("select")[1]!.value as StructureClue["mode"],
+        radiusBlocks: Number(row.querySelector("input")!.value),
+        weight: Number(row.querySelectorAll("input")[1]!.value),
+      })),
+      ...(fields.get("structure-anchor")==="search_center"
+        ? {structureAnchor:{x:Number(fields.get("center-x") ?? 0),z:Number(fields.get("center-z") ?? 0)}}
+        : {}),
+      globalTileQuota: fields.get("global-tile-quota") ? Number(fields.get("global-tile-quota")) : undefined,
+      cacheTiles: fields.get("cache-tiles") === "on",
       searchMode: String(fields.get("search-mode") ?? "normal_world") as SearchMode,
       primary: Number(primary.value),
       nearby: nearby.value === "" ? null : Number(nearby.value),
@@ -202,6 +296,20 @@ export function setupAreaSearch(form: HTMLFormElement, world: HTMLFormElement) {
     set(form, "radius", request.radius);
     set(form, "world-scan-distance", request.worldScanDistance ?? "");
     set(form, "search-mode", request.searchMode ?? "normal_world");
+    form.querySelectorAll<HTMLInputElement>('[name="area-dimension"]').forEach(box => {
+      box.checked = (request.candidateDimensions ?? [request.dimension ?? "overworld"]).includes(box.value as Dimension);
+    });
+    (form.elements.namedItem("min-radius") as HTMLInputElement).value = String(request.minRadius ?? "");
+    (form.elements.namedItem("max-radius") as HTMLInputElement).value = String(request.maxRadius ?? "");
+    (form.elements.namedItem("global-tile-quota") as HTMLInputElement).value =
+      String(request.globalTileQuota ?? "");
+    (form.elements.namedItem("cache-tiles") as HTMLInputElement).checked = request.cacheTiles ?? false;
+    (world.elements.namedItem("candidate-seeds") as HTMLTextAreaElement).value =
+      (request.candidateSeeds ?? []).join("\n");
+    structureRows.replaceChildren();
+    for (const clue of request.structures ?? []) addStructureRow(clue);
+    (form.elements.namedItem("structure-anchor") as HTMLSelectElement).value =
+      request.structureAnchor ? "search_center" : "candidate";
     syncRange();
   }
 
@@ -223,6 +331,7 @@ export function setupAreaSearch(form: HTMLFormElement, world: HTMLFormElement) {
         : `Both biomes were sampled, but no pair was within ${request.nearbyDistance} blocks.`;
       summary.textContent = `${reason} Try a wider search, increase the allowed distance, or pan to another area.`;
     }
+    if(result.groups?.length)summary.textContent+=` · ${result.groups.length} seed/dimension searches`;
     if (request.biomeRadius && result.biomeTested != null) {
       summary.textContent += ` · ${(result.biomePassed ?? 0).toLocaleString()} of ${result.biomeTested.toLocaleString()} sampled locations passed the ${request.biomeRadius}-block biome filter`;
     }
@@ -232,6 +341,30 @@ export function setupAreaSearch(form: HTMLFormElement, world: HTMLFormElement) {
     if(request.primary===-1) legend.textContent="Automatic landscape search · dashed square marks the search limits";
     if (result.tilesTotal) legend.textContent = "World scan · select a match to explore its surroundings.";
     list.replaceChildren();
+    list.parentElement?.querySelector(".result-groups")?.remove();
+    if(result.groups && result.groups.length>1) {
+      const grouped=document.createElement("details");
+      grouped.className="result-groups";
+      const heading=document.createElement("summary");
+      heading.textContent="Matches by seed and dimension";
+      grouped.append(heading);
+      const groups=document.createElement("div");
+      for(const group of result.groups) {
+        const section=document.createElement("section");
+        const title=document.createElement("strong");
+        title.textContent=`Seed ${group.seed} · ${group.dimension} · ${group.candidates.length} matches`;
+        const values=document.createElement("ol");
+        for(const candidate of group.candidates.slice(0,10)) {
+          const item=document.createElement("li");
+          item.textContent=`X ${candidate.position.x}, Z ${candidate.position.z}${candidate.rankScore===undefined?"":` · score ${candidate.rankScore.toFixed(4)}`}`;
+          values.append(item);
+        }
+        section.append(title,values);
+        groups.append(section);
+      }
+      grouped.append(groups);
+      summary.after(grouped);
+    }
     const rows: HTMLButtonElement[] = [];
 
     function showComparison(candidate: Candidate | undefined) {
@@ -282,6 +415,7 @@ export function setupAreaSearch(form: HTMLFormElement, world: HTMLFormElement) {
       if (pairs.length) draw(0);
     }
     showComparison(undefined);
+    list.parentElement?.querySelector(".result-actions")?.remove();
 
     function selectCandidate(index: number, centerOnMarker = false) {
       rows.forEach((row, i) => row.setAttribute("aria-pressed", String(i === index)));
@@ -307,7 +441,7 @@ export function setupAreaSearch(form: HTMLFormElement, world: HTMLFormElement) {
         const show=(v:number|null)=>v==null?"unknown":(100*v).toFixed(1);
         details.textContent += ` · Biomes ${show(s.biome)} · Water ${show(s.water)} · Skyline ${show(s.skyline)} · Joint ${show(s.joint)}`;
         if (request.debugMode || request.topK===60) {
-          details.textContent += ` · Relief ${show(s.reliefElevationScore)} · Shore ${show(s.waterlineShoreScore)} · Vegetation ${show(s.surfaceVegetationScore)} · Consistency ${show(s.multiClipConsistencyScore)} · Total ${show(s.totalScore)}`;
+          details.textContent += ` · Structure ${show(s.structureScore)} · Relief ${show(s.reliefElevationScore)} · Shore ${show(s.waterlineShoreScore)} · Vegetation ${show(s.surfaceVegetationScore)} · Consistency ${show(s.multiClipConsistencyScore)} · Total ${show(s.totalScore)}`;
           details.textContent += ` · Observability R/W/S/M ${show(s.reliefConfidence)}/${show(s.waterlineConfidence)}/${show(s.surfaceConfidence)}/${show(s.multiViewConfidence)}`;
         }
         details.title="Scores out of 100. Joint measures camera spacing and agreement of projected peaks. Water uses the sampled Y = 62 contour.";
@@ -318,15 +452,63 @@ export function setupAreaSearch(form: HTMLFormElement, world: HTMLFormElement) {
         details.title = "Relative fit score. A 3° combined error scores 50. This is not a probability.";
       }
       if (candidate.terrainFit) details.textContent += ` · ${candidate.terrainFit}`;
+      if (candidate.seed && (candidate.seed !== result.seed || candidate.dimension !== request.dimension))
+        details.textContent += ` · ${candidate.seed} · ${candidate.dimension}`;
+      if (candidate.structureMatches?.length)
+        details.textContent += ` · Nearby: ${candidate.structureMatches.map(s=>`${structureKinds.find(([id])=>id===s.kind)?.[1] ?? s.kind} ${s.distanceBlocks} blocks`).join(", ")}`;
       button.append(position, details);
       button.addEventListener("click", () => selectCandidate(index, true));
       rows.push(button);
       item.append(button);
+      const actions=document.createElement("div");
+      actions.className="candidate-actions";
+      const copy=document.createElement("button");
+      copy.type="button"; copy.textContent="Copy teleport";
+      copy.addEventListener("click",async()=>{
+        const dimension=candidate.dimension ?? request.dimension ?? "overworld";
+        const command=dimension==="overworld" ? `/tp ${x} ~ ${z}`
+          : `/execute in minecraft:${dimension==="nether"?"the_nether":"the_end"} run tp @s ${x} ~ ${z}`;
+        try { await navigator.clipboard.writeText(command); summary.textContent=`Copied: ${command}`; }
+        catch(error) { summary.textContent=`Could not copy teleport command: ${error}`; }
+      });
+      const bookmark=document.createElement("button");
+      bookmark.type="button"; bookmark.textContent="Bookmark";
+      bookmark.addEventListener("click",()=>{
+        try {
+          const key="area-bookmarks-v1";
+          const saved=JSON.parse(localStorage.getItem(key) ?? "[]") as unknown[];
+          saved.push({seed:candidate.seed ?? result.seed,dimension:candidate.dimension ?? request.dimension ?? "overworld",x,z,savedAt:Date.now()});
+          localStorage.setItem(key,JSON.stringify(saved));
+          summary.textContent=`Bookmarked X ${x}, Z ${z}.`;
+        } catch(error) { summary.textContent=`Could not save bookmark: ${error}`; }
+      });
+      actions.append(copy,bookmark);
+      item.append(actions);
       list.append(item);
     });
 
+    if(result.candidates.length) {
+      const toolbar=document.createElement("div");
+      toolbar.className="result-actions";
+      for(const format of ["json","csv"] as const) {
+        const exportButton=document.createElement("button");
+        exportButton.type="button"; exportButton.textContent=`Export ${format.toUpperCase()}`;
+        exportButton.addEventListener("click",()=>{
+          const rows=result.candidates.map(c=>({seed:c.seed ?? result.seed,dimension:c.dimension ?? request.dimension ?? "overworld",x:c.position.x,z:c.position.z,rankScore:c.rankScore,structures:c.structureMatches ?? []}));
+          const content=format==="json"?JSON.stringify(rows,null,2)
+            :["seed,dimension,x,z,rankScore,structures",...rows.map(r=>[r.seed,r.dimension,r.x,r.z,r.rankScore ?? "",JSON.stringify(r.structures)].join(","))].join("\n");
+          const url=URL.createObjectURL(new Blob([content],{type:format==="json"?"application/json":"text/csv"}));
+          const link=document.createElement("a"); link.href=url; link.download=`minecraft-locator-results.${format}`; link.click();
+          URL.revokeObjectURL(url);
+        });
+        toolbar.append(exportButton);
+      }
+      list.before(toolbar);
+    }
+
     map.show(result.seed, request.version, {
       worldScan: !!result.tilesTotal,
+      dimension: request.dimension,
       origin: result.origin,
       size: result.size,
       step: result.step,

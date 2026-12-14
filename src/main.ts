@@ -1,7 +1,7 @@
-import { scanBorder, forgetBorder } from "./border-search";
+import { rankVariantCandidates, scanBorder, forgetBorder } from "./border-search";
 import { invoke } from "@tauri-apps/api/core";
 import { biomes, searchBiomes, searchTitle, setupAreaSearch } from "./area-search";
-import type { SearchRequest, SearchResult } from "./area-search";
+import type { SearchGroup, SearchRequest, SearchResult } from "./area-search";
 import { inspectViews, showDiagnostics, reviewFrame, usableProfile } from "./photo-relief";
 import { setupCameraTool } from "./camera-tool";
 
@@ -56,7 +56,7 @@ window.addEventListener("DOMContentLoaded", () => {
   const saveForm = element<HTMLFormElement>("save-form");
   const screenshotInput = element<HTMLInputElement>("screenshots");
   const screenshots = element("screenshot-list");
-  const findButton = areaForm.querySelector("button")!;
+  const findButton = areaForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
   const saveButton = saveForm.querySelector<HTMLButtonElement>('[type="submit"]')!;
   const finishButton = element<HTMLButtonElement>("finish-unsaved");
   const searchName = element<HTMLInputElement>("search-name");
@@ -462,7 +462,12 @@ window.addEventListener("DOMContentLoaded", () => {
     if (searching) return;
     const request = area.readRequest();
     if (!request.quadrants) { areaStatus.textContent = "Select at least one quadrant."; return; }
+    if (!request.candidateDimensions?.length) { areaStatus.textContent = "Select at least one dimension."; return; }
     if (photoMode()) {
+      if(request.candidateDimensions?.some(dimension=>dimension!=="overworld")) {
+        areaStatus.textContent="Screenshot height verification currently supports the Overworld only. Use biome and structure clues for Nether or End searches.";
+        return;
+      }
       request.primary=-1;
       request.nearby=null;
       const weights=new Map(photoClues().map(id=>[id,3]));
@@ -522,24 +527,64 @@ window.addEventListener("DOMContentLoaded", () => {
       }
       areaStatus.textContent="Matching terrain…";
       if (request.vanilla) areaStatus.textContent = "Generating Java terrain locally. This may take several minutes…";
-      const result = border ? await scanBorder(request, searchBiomes,
-        () => run === revision, () => pauseRequested, (message,verifying) => {
-          if (verifying) {
-            poll=window.setInterval(()=>{
-              void invoke<number>("verified_finalists").then(n=>{
-                if(run===revision && poll!==undefined)areaStatus.textContent=message+" · "+n+" checked";
-              }).catch(()=>undefined);
-            },1000);
-          }
-          pauseBorder.hidden = !!verifying;
-          pauseBorder.disabled = false;
-          areaStatus.textContent = message;
-        }) : await searchBiomes(request);
-      if (!result) {
+      const seeds=[request.seed,...(request.candidateSeeds ?? [])];
+      if(new Set(seeds).size!==seeds.length)throw new Error("Candidate seed list contains a duplicate seed.");
+      const dimensions=request.candidateDimensions;
+      if(seeds.length>17||dimensions.length>3)throw new Error("Search at most 17 seeds across the three supported dimensions.");
+      const variants=seeds.flatMap(seed=>dimensions.map(dimension=>({seed,dimension})));
+      const groups:SearchGroup[]=[];
+      let totalDone=0,totalTiles=0,totalDeep=0;
+      let firstResult:SearchResult|undefined;
+      for(const [index,variant] of variants.entries()) {
+        const job={...request,seed:variant.seed,dimension:variant.dimension,
+          candidateSeeds:[],candidateDimensions:[variant.dimension],
+          checkpointNamespace:variants.length>1?`${variant.dimension}-${variant.seed}`:undefined};
+        areaStatus.textContent=`Search ${index+1} of ${variants.length} · seed ${variant.seed} · ${variant.dimension}`;
+        if(poll!==undefined){window.clearInterval(poll);poll=undefined;}
+        const part=border ? await scanBorder(job,searchBiomes,
+          () => run === revision, () => pauseRequested, (message,verifying) => {
+            if (verifying) {
+              poll=window.setInterval(()=>{
+                void invoke<number>("verified_finalists").then(n=>{
+                  if(run===revision && poll!==undefined)areaStatus.textContent=message+" · "+n+" checked";
+                }).catch(()=>undefined);
+              },1000);
+            }
+            pauseBorder.hidden=!!verifying;
+            pauseBorder.disabled=false;
+            areaStatus.textContent=`Search ${index+1}/${variants.length} · seed ${variant.seed} · ${variant.dimension} · ${message}`;
+          }) : await searchBiomes({...job,checkpointNamespace:undefined});
+        if(!part) {
+          if(pauseRequested)break;
+          if(run!==revision)return;
+          throw new Error("Search stopped before a result was produced.");
+        }
+        firstResult ??= part;
+        totalDone+=part.tilesDone ?? 0;
+        totalTiles+=part.tilesTotal ?? 0;
+        totalDeep+=part.deepChecked ?? 0;
+        const candidates=part.candidates.map(candidate=>({...candidate,seed:variant.seed,dimension:variant.dimension}));
+        groups.push({seed:variant.seed,dimension:variant.dimension,candidates});
+        if(pauseRequested||run!==revision)break;
+      }
+      if (!firstResult) {
         if (run === revision) areaStatus.textContent = "Paused before the first tile finished. Start again to retry it.";
         return;
       }
       if (run !== revision) return;
+      const limit=request.debugMode||request.topK===60?60:10;
+      const combined=rankVariantCandidates(groups,limit);
+      const result:SearchResult={
+        ...firstResult,
+        seed:request.seed,
+        candidates:combined,
+        groups,
+        deepChecked:totalDeep,
+        tilesDone:border?totalDone:undefined,
+        tilesTotal:border?totalTiles:undefined,
+        globalPool:undefined,
+        origin:combined[0]?.position ?? firstResult.origin,
+      };
       snapshot = {
         mode: String(new FormData(modeForm).get("search-modes")),
         request,

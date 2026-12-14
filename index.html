@@ -43,7 +43,7 @@
       <section id="wizard-view" class="view" hidden>
         <header class="workspace-header">
           <h1>Find a location</h1>
-          <p>Search a vanilla Java Overworld for matching biomes.</p>
+          <p>Search Java dimensions for matching biomes, structures, and screenshot terrain.</p>
         </header>
         <nav class="wizard-progress" aria-label="Search progress">
           <ol id="wizard-progress">
@@ -207,6 +207,9 @@
               <label for="world-seed">World seed</label>
               <input type="text" id="world-seed" name="world-seed" placeholder="Enter your world seed" required />
             </div>
+            <label>Other candidate seeds (one per line, optional)
+              <textarea name="candidate-seeds" rows="3" placeholder="One Java seed per line"></textarea>
+            </label>
             <button class="primary" type="submit">Continue to search clues</button>
           </form>
         
@@ -284,7 +287,38 @@
                     <option value="unstable_smp">Unstable SMP · uniform distance scoring</option>
                   </select>
                 </label>
+                <div class="radius-band">
+                  <label>Minimum radius from (0, 0)
+                    <input name="min-radius" type="number" min="0" max="30000000" step="1" placeholder="No minimum">
+                  </label>
+                  <label>Maximum radius from (0, 0)
+                    <input name="max-radius" type="number" min="0" max="30000000" step="1" placeholder="Use scan limit">
+                  </label>
+                </div>
+                <label>Per-tile finalist cap (optional)
+                  <input name="global-tile-quota" type="number" min="1" max="60" step="1" placeholder="No cap">
+                </label>
+                <label><input name="cache-tiles" type="checkbox"> Cache up to 8 sampled biome/height tiles for clue refinements</label>
               </fieldset>
+              <fieldset>
+                <legend>Dimensions to search</legend>
+                <label><input type="checkbox" name="area-dimension" value="overworld" checked> Overworld</label>
+                <label><input type="checkbox" name="area-dimension" value="nether"> Nether</label>
+                <label><input type="checkbox" name="area-dimension" value="end"> End</label>
+                <small>Biome and structure searches use Cubiomes for the selected dimension. Visual height matching is calibrated for the Overworld.</small>
+              </fieldset>
+              <details id="structure-picker">
+                <summary>Structure clues (optional)</summary>
+                <label>Measure structure distance from
+                  <select name="structure-anchor">
+                    <option value="candidate" selected>Each candidate location</option>
+                    <option value="search_center">Search center (world origin for world scans)</option>
+                  </select>
+                </label>
+                <div class="structure-rows"></div>
+                <button class="add-structure-clue" type="button">Add structure clue</button>
+                <small>Structure positions and biome/terrain viability are checked with Cubiomes, not estimated from nearby biomes.</small>
+              </details>
               <label>Search range
                 <select name="radius">
                   <option value="256">256 blocks</option>
